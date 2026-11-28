@@ -66,11 +66,9 @@ func (s *settings) dolbyProfile() player.DolbyProfile {
 }
 
 func (s *settings) demucsMode() player.DemucsMode {
-	if s.Dolby {
-		switch s.DemucsMode {
-		case player.DemucsAuto, player.DemucsCUDA, player.DemucsCPU:
-			return s.DemucsMode
-		}
+	switch s.DemucsMode {
+	case player.DemucsAuto, player.DemucsCUDA, player.DemucsCPU:
+		return s.DemucsMode
 	}
 	return player.DemucsOff
 }
@@ -112,6 +110,9 @@ func (a *app) dolbyButton(c *ui.Context) {
 			status = T("Applying Dolby settings…")
 		case !a.settings.Dolby:
 			status = T("Dolby Audio is off")
+			if demucs.Requested && !demucs.Active && a.pl.Playing() {
+				status = demucsPreparation(demucs, true)
+			}
 		case state.Active && !a.pl.Playing():
 			status = T("Playback paused")
 		case state.Active:
@@ -291,18 +292,18 @@ func (a *app) dolbySettings(c *ui.Context, row settingsRow) {
 			a.saveDolby()
 		}
 	})
-	demucsMixEnabled := s.Dolby && (s.demucsMode() != player.DemucsOff || a.pl.DemucsStatus().Requested)
+	demucsMixEnabled := s.demucsMode() != player.DemucsOff || a.pl.DemucsStatus().Requested
 	hasStemEdits := s.DemucsMix != (player.DemucsMix{})
 	if demucsMixEnabled || hasStemEdits {
 		row(T("Adaptive Placement"), "", func() {
-			if ui.Switch(c.Key("demucs-positioning"), &s.DemucsPositioning).Label(T("Adaptive Placement")).Disabled(!demucsMixEnabled).Changed() {
+			if ui.Switch(c.Key("demucs-positioning"), &s.DemucsPositioning).Label(T("Adaptive Placement")).Disabled(!s.Dolby || !demucsMixEnabled).Changed() {
 				a.saveDolby()
 			}
 		})
-		a.dolbySlider(c, row, "demucs-vocals", T("AI Vocals"), "", &s.DemucsMix.Vocals, player.DemucsMinGain, player.DemucsMaxGain, " dB", !demucsMixEnabled)
-		a.dolbySlider(c, row, "demucs-drums", T("AI Drums"), "", &s.DemucsMix.Drums, player.DemucsMinGain, player.DemucsMaxGain, " dB", !demucsMixEnabled)
-		a.dolbySlider(c, row, "demucs-bass", T("AI Bass"), "", &s.DemucsMix.Bass, player.DemucsMinGain, player.DemucsMaxGain, " dB", !demucsMixEnabled)
-		a.dolbySlider(c, row, "demucs-other", T("AI Other Instruments"), "", &s.DemucsMix.Other, player.DemucsMinGain, player.DemucsMaxGain, " dB", !demucsMixEnabled)
+		a.demucsSlider(c, row, "demucs-vocals", T("AI Vocals"), &s.DemucsMix.Vocals, !demucsMixEnabled)
+		a.demucsSlider(c, row, "demucs-drums", T("AI Drums"), &s.DemucsMix.Drums, !demucsMixEnabled)
+		a.demucsSlider(c, row, "demucs-bass", T("AI Bass"), &s.DemucsMix.Bass, !demucsMixEnabled)
+		a.demucsSlider(c, row, "demucs-other", T("AI Other Instruments"), &s.DemucsMix.Other, !demucsMixEnabled)
 		row(T("Stem Mix"), "", func() {
 			if ui.Button(c.Key("demucs-mix-reset"), T("Reset Stem Mix")).Disabled(!hasStemEdits).Clicked() {
 				s.DemucsMix = player.DemucsMix{}
@@ -361,6 +362,22 @@ func (a *app) saveDolby() {
 	a.dolbySaveAt = time.Time{}
 	a.pl.ApplyDolby()
 	a.changed()
+}
+
+func (a *app) demucsSlider(c *ui.Context, row settingsRow, key, label string, value *float64, disabled bool) {
+	row(label, "", func() {
+		ui.Row(c.Key(key)).AlignItems(ui.Center).Gap(8).Children(func() {
+			if ui.Slider(c, value, player.DemucsMuteGain, player.DemucsMaxGain).Step(1).Width(124).Label(label).Disabled(disabled).Changed() {
+				a.pl.ApplyDemucsMix()
+				a.dolbySaveAt = c.Now().Add(dolbySliderDelay)
+			}
+			text := strconv.Itoa(int(*value)) + " dB"
+			if *value <= player.DemucsMuteGain {
+				text = T("Mute")
+			}
+			ui.Text(c, text).FontSize(12).Width(40)
+		})
+	})
 }
 
 func (a *app) dolbySlider(c *ui.Context, row settingsRow, key, label, help string, value *float64, lo, hi float64, suffix string, disabled bool) {

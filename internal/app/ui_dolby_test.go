@@ -393,3 +393,63 @@ func TestDemucsStemMixSavesAndResets(t *testing.T) {
 		t.Fatalf("reset saved %+v, mode %q, clarity %t", reset.DemucsMix, reset.DemucsMode, reset.DemucsClarity)
 	}
 }
+
+// Dragging a stem slider to its leftmost edge mutes it, and stem mix stays active under other Dolby presets and with Dolby off.
+func TestDemucsStemMuteWorksAcrossDolbyStates(t *testing.T) {
+	a := newTestApp()
+	a.settingsPage = "playback"
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settings.DemucsMode = player.DemucsAuto
+	a.settings.DolbyEffect.Preset = "music"
+	a.changed()
+	view := ui.NewTester(a.settingsView, 780, 1120)
+	settled(view)
+
+	saved := func() settings {
+		t.Helper()
+		data, err := os.ReadFile(a.settings.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := defaultSettings()
+		if err := json.Unmarshal(data, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	dragLeft := func(label string) {
+		t.Helper()
+		node, ok := view.AccessByRole(ui.RoleSlider, label)
+		if !ok {
+			t.Fatalf("missing slider %q", label)
+		}
+		r := node.Bounds
+		y := r.Y + r.H/2
+		view.Move(r.X+r.W/2, y)
+		view.Press(r.X+r.W/2, y)
+		view.Move(r.X, y)
+		view.Release(r.X, y)
+		view.Frame()
+	}
+
+	dragLeft(T("AI Vocals"))
+	view.Advance(dolbySliderDelay)
+	view.Frame()
+	if got := saved(); got.DemucsMix.Vocals != player.DemucsMuteGain {
+		t.Fatalf("dragging vocals to leftmost saved %v, want %v", got.DemucsMix.Vocals, player.DemucsMuteGain)
+	}
+
+	// Turning Dolby Audio off must keep Demucs active and allow muting or adjusting stems independently.
+	clickSettingRole(t, view, ui.RoleSwitch, T("Dolby Audio"))
+	view.Frame()
+	if got := saved(); got.Dolby || got.demucsMode() != player.DemucsAuto {
+		t.Fatalf("turning off Dolby disabled Demucs: dolby=%v mode=%q", got.Dolby, got.demucsMode())
+	}
+	dragLeft(T("AI Drums"))
+	view.Advance(dolbySliderDelay)
+	view.Frame()
+	if got := saved(); got.DemucsMix.Vocals != player.DemucsMuteGain || got.DemucsMix.Drums != player.DemucsMuteGain {
+		t.Fatalf("stem mute while Dolby is off saved %+v", got.DemucsMix)
+	}
+}

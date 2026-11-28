@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sort"
 	"time"
 )
 
@@ -82,21 +83,61 @@ func detectBeats(ctx context.Context, engine *demucsEngine, s stream, start, spa
 	if len(pcm) < 2*rate {
 		return timeline, nil, ctx.Err()
 	}
+	if err := inferBeats(ctx, engine, rate, pcm, timeline); err != nil {
+		return nil, nil, err
+	}
+	return timeline, pcm, nil
+}
+
+func inferBeats(ctx context.Context, engine *demucsEngine, rate int, pcm []float32, timeline *beatTimeline) error {
 	result := engine.request(demucsJob{ctx: ctx, rate: rate, stereo: pcm, beats: true})
 	if result.err != nil {
-		return nil, nil, result.err
+		return result.err
 	}
 	for _, x := range result.beats {
 		bar := x < 0
 		if bar {
 			x = -x
 		}
-		at := start + time.Duration(x-1)*20*time.Millisecond
-		if at >= start && at < timeline.end {
+		at := timeline.start + time.Duration(x-1)*20*time.Millisecond
+		if at >= timeline.start && at < timeline.end {
 			timeline.events = append(timeline.events, beatEvent{at, bar})
 		}
 	}
-	return timeline, pcm, nil
+	timeline.events = cleanBeatEvents(timeline.events)
+	return nil
+}
+
+// cleanBeatEvents removes duplicate and subdivision peaks that can appear when
+// a dense drum pattern produces several equally strong onsets around one beat.
+// It keeps the model's bar marker when two events land at the same time.
+func cleanBeatEvents(events []beatEvent) []beatEvent {
+	if len(events) < 3 {
+		return events
+	}
+	clean := make([]beatEvent, 0, len(events))
+	for _, event := range events {
+		if len(clean) > 0 && event.at-clean[len(clean)-1].at < 40*time.Millisecond {
+			clean[len(clean)-1].bar = clean[len(clean)-1].bar || event.bar
+			continue
+		}
+		clean = append(clean, event)
+	}
+	for changed := true; changed && len(clean) >= 4; {
+		changed = false
+		for i := 2; i+2 < len(clean); i++ {
+			left, right := clean[i].at-clean[i-1].at, clean[i+1].at-clean[i].at
+			before, after := clean[i-1].at-clean[i-2].at, clean[i+2].at-clean[i+1].at
+			if left < 700*time.Millisecond && right < 700*time.Millisecond &&
+				left*10 < before*7 && right*10 < after*7 {
+				clean[i-1].bar = clean[i-1].bar || clean[i].bar
+				clean = append(clean[:i], clean[i+1:]...)
+				changed = true
+				break
+			}
+		}
+	}
+	return clean
 }
 
 func (s *demucsStream) analyzeRhythm(ctx context.Context, duration int64) {
@@ -177,15 +218,113 @@ func (s *demucsStream) analyzeRhythm(ctx context.Context, duration int64) {
 	}
 }
 
+// analyzeBPMCurve walks the decoder in overlapping windows and publishes a
+// complete, low-resolution tempo trace without blocking playback.
+func (s *demucsStream) analyzeBPMCurve(ctx context.Context, duration int64) {
+	defer s.engine.release()
+	for s.engine.device.Load() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.engine.done:
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if !s.engine.rhythm.Load() {
+		return
+	}
+	dl, _ := s.source()
+	decoder, err := openShared(dl, duration)
+	if err != nil {
+		return
+	}
+	defer decoder.Close()
+	rate := time.Duration(s.SampleRate())
+	length := time.Duration(duration) * time.Millisecond
+	if frames := decoder.Len(); frames > 0 {
+		length = time.Duration(frames) * time.Second / rate
+	}
+	const window = 18 * time.Second
+	const step = 14 * time.Second
+	var events []beatEvent
+	for start := time.Duration(0); start < length; start += step {
+		if ctx.Err() != nil {
+			return
+		}
+		span := window
+		if left := length - start; left < span {
+			span = left
+		}
+		if span < 2*time.Second {
+			break
+		}
+		grid, _, err := detectBeats(ctx, s.engine, decoder, start, span)
+		if err != nil {
+			return
+		}
+		for _, event := range grid.events {
+			if len(events) == 0 || event.at-events[len(events)-1].at > 50*time.Millisecond {
+				events = append(events, event)
+			}
+		}
+		points := bpmPoints(events)
+		if len(points) > 0 {
+			s.bpmCurve.Store(&bpmCurve{points: points})
+			s.engine.changed()
+		}
+	}
+}
+
+func bpmPoints(events []beatEvent) []BPMPoint {
+	raw := make([]BPMPoint, 0, len(events))
+	for i := 1; i < len(events); i++ {
+		d := events[i].at - events[i-1].at
+		if d < 180*time.Millisecond || d > 1500*time.Millisecond {
+			continue
+		}
+		bpm := int(math.Round(60 / d.Seconds()))
+		if bpm >= 40 && bpm <= 333 {
+			raw = append(raw, BPMPoint{At: events[i].at, BPM: bpm})
+		}
+	}
+	points := make([]BPMPoint, len(raw))
+	for i, point := range raw {
+		from, to := max(0, i-2), min(len(raw), i+3)
+		neighbors := make([]int, 0, to-from)
+		for _, neighbor := range raw[from:to] {
+			neighbors = append(neighbors, neighbor.BPM)
+		}
+		slices.Sort(neighbors)
+		median := neighbors[len(neighbors)/2]
+		if absInt(point.BPM-median) > 36 {
+			point.BPM = median
+		}
+		points[i] = point
+	}
+	return points
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func (t *beatTimeline) bpm(at time.Duration) int {
 	if t == nil || at < t.start || at >= t.end {
 		return 0
 	}
 	var intervals []time.Duration
-	for i := 1; i < len(t.events); i++ {
+	first := sort.Search(len(t.events), func(i int) bool { return t.events[i].at >= at-5*time.Second })
+	for i := max(1, first); i < len(t.events); i++ {
 		event := t.events[i].at
+		if event > at+3*time.Second {
+			break
+		}
 		d := event - t.events[i-1].at
-		if event >= at-5*time.Second && event <= at+3*time.Second && d >= 250*time.Millisecond && d <= 1200*time.Millisecond {
+		if d >= 180*time.Millisecond && d <= 1500*time.Millisecond {
 			intervals = append(intervals, d)
 		}
 	}
@@ -194,7 +333,11 @@ func (t *beatTimeline) bpm(at time.Duration) int {
 	}
 	slices.Sort(intervals)
 	median := intervals[len(intervals)/2]
-	if intervals[len(intervals)*3/4]-intervals[len(intervals)/4] > median/7 {
+	// Beat This is quantized to 20 ms. A strict spread check rejects fast
+	// tempos after that quantization and also rejects a single missed onset.
+	// The cleaned grid and a wider robust band keep those tracks usable while
+	// still rejecting unrelated rhythms.
+	if intervals[len(intervals)*3/4]-intervals[len(intervals)/4] > median/3 {
 		return 0
 	}
 	return int(math.Round(60 / median.Seconds()))
@@ -229,10 +372,20 @@ func (p *Player) applyMetronome() {
 			gain = p.metronomeVolume
 		}
 		p.watch.clickGain.Store(math.Float64bits(gain))
+		p.watch.clickSound.Store(metronomeSamples[p.MetronomeSound()])
+		p.watch.clickEcho.Store(p.metronomeEcho)
 	}
 }
 
-func (t *beatTimeline) addClicks(pcm []float32, frame int64, rate int, volume float64) {
+func (t *beatTimeline) addClicks(pcm []float32, frame int64, rate int, volume float64, sounds ...*metronomeSample) {
+	var sound *metronomeSample
+	if len(sounds) > 0 {
+		sound = sounds[0]
+	}
+	t.addClicksWithEcho(pcm, frame, rate, volume, sound, false)
+}
+
+func (t *beatTimeline) addClicksWithEcho(pcm []float32, frame int64, rate int, volume float64, sound *metronomeSample, echo bool) {
 	if t == nil {
 		return
 	}
@@ -242,6 +395,39 @@ func (t *beatTimeline) addClicks(pcm []float32, frame int64, rate int, volume fl
 		beat := event.at.Nanoseconds() * int64(rate) / int64(time.Second)
 		first, last := max(frame, beat), min(frame+int64(len(pcm)/2), beat+length)
 		if first >= last {
+			continue
+		}
+		if sound != nil {
+			data := sound.regular
+			if event.bar {
+				data = sound.accent
+			}
+			frames := int64(len(data) / 2)
+			delay := int64(0)
+			if echo {
+				delay = int64(sound.rate) * 90 / 1000
+			}
+			first, last := max(frame, beat), min(frame+int64(len(pcm)/2), beat+(frames+delay)*int64(rate)/int64(sound.rate))
+			for f := first; f < last; f++ {
+				sampleFrame := (f - beat) * int64(sound.rate) / int64(rate)
+				left, right := float32(0), float32(0)
+				if sampleFrame >= 0 && sampleFrame < frames {
+					left, right = data[2*sampleFrame], data[2*sampleFrame+1]
+				}
+				if echo && sampleFrame >= delay {
+					echoFrame := sampleFrame - delay
+					if echoFrame < frames {
+						left += 0.28 * data[2*echoFrame]
+						right += 0.28 * data[2*echoFrame+1]
+					}
+				}
+				gain := float32(0.22 * volume)
+				i := 2 * (f - frame)
+				// Keep the metronome on its own gain path. Adding the sample
+				// leaves the music unchanged and preserves the full tail.
+				pcm[i] = max(-1, min(1, pcm[i]+left*gain))
+				pcm[i+1] = max(-1, min(1, pcm[i+1]+right*gain))
+			}
 			continue
 		}
 		frequency, gain := 1600.0, 0.19

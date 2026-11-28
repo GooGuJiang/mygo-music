@@ -152,6 +152,7 @@ type app struct {
 	volumeOpen          bool // the volume popover of the player bar shows
 	metronomeVolumeOpen bool
 	automixInfoOpen     bool
+	bpmCurveOpen        bool
 	volumesDirty        bool
 	volumeSaveAt        time.Time
 	dolbyOpen           bool
@@ -162,6 +163,7 @@ type app struct {
 	// bars, which show their scroll edges then.
 	underTop, underBottom bool
 	barScrub              scrubState
+	playbackMotion        playbackMotion
 	npScrub               scrubState
 	backdropCache         backdropCache // the backdrop of Now Playing, as last painted
 	npArt                 *artwork      // the cover whose colors Now Playing shows

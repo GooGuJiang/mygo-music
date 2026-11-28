@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
 
 	"mygo-music/internal/player"
 )
@@ -23,6 +24,40 @@ type scrubState struct {
 	level  barState
 }
 
+// playbackMotion smooths the UI clock between audio callbacks. It is shared
+// by the progress bars and BPM cursor so both visuals use one playhead.
+type playbackMotion struct {
+	position time.Duration
+	last     time.Time
+	valid    bool
+}
+
+func (a *app) playbackPosition(c *ui.Context) time.Duration {
+	target := a.pl.Position()
+	now := c.Now()
+	if !a.playbackMotion.valid || !a.pl.Playing() || absDuration(target-a.playbackMotion.position) > 750*time.Millisecond {
+		a.playbackMotion.position, a.playbackMotion.last, a.playbackMotion.valid = target, now, true
+	} else {
+		delta := now.Sub(a.playbackMotion.last)
+		if delta > 0 {
+			alpha := min(1, float64(delta)/float64(55*time.Millisecond))
+			a.playbackMotion.position += time.Duration(float64(target-a.playbackMotion.position) * alpha)
+		}
+		a.playbackMotion.last = now
+	}
+	if a.pl.Playing() {
+		c.After(16 * time.Millisecond)
+	}
+	return a.playbackMotion.position
+}
+
+func absDuration(v time.Duration) time.Duration {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func secs(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // scrubber shows how far the track is, and seeks where it is dragged or
@@ -33,8 +68,9 @@ func secs(s float64) time.Duration { return time.Duration(s * float64(time.Secon
 func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, height float32, smoke ui.Color) ui.Element {
 	pl := a.pl
 	dur := pl.Duration().Seconds()
+	position := a.playbackPosition(c)
 	if !st.active && !st.held {
-		st.v = pl.Position().Seconds()
+		st.v = position.Seconds()
 	}
 	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Height(height).FocusRing(false).Label(T("Progress")).Cursor(ui.CursorPointer)
 	point, estimated, hasPoint := pl.AutomixPoint()
@@ -85,7 +121,7 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 	s.Draw(func(p *ui.Painter, r ui.Rect) {
 		at := st.v
 		if !st.active {
-			at = pl.Position().Seconds()
+			at = position.Seconds()
 		}
 		frac := float32(0)
 		if dur > 0 {
@@ -272,6 +308,8 @@ func (a *app) applySavedVolumes() {
 	a.volume = a.settings.Volume
 	a.pl.SetVolume(a.volume)
 	a.pl.SetMetronomeVolume(a.settings.MetronomeVolume)
+	a.pl.SetMetronomeSound(a.settings.MetronomeSound)
+	a.pl.SetMetronomeEcho(a.settings.MetronomeEcho)
 }
 
 func (a *app) volumeChanged() {
@@ -488,7 +526,7 @@ func (a *app) playerBar(c *ui.Context) {
 		ui.Column(c).Width(middleWidth).Shrink(1).MinWidth(middleMin).Gap(0).AlignItems(ui.Stretch).Children(func() {
 			a.transport(c, p.text, p.muted, p.accent, 18)
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(-4, 0, 0, 0).Children(func() {
-				ui.Text(c, clock(pl.Position())).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint).Width(34).TextAlign(ui.End)
+				ui.Text(c, clock(a.playbackPosition(c))).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint).Width(34).TextAlign(ui.End)
 				a.scrubber(c.Key("bar-scrub"), &a.barScrub, p.press, p.text.Alpha(0.75), 14, p.accent).Grow(1)
 				ui.Text(c, clock(pl.Duration())).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint).Width(34)
 			})
@@ -521,11 +559,24 @@ func (a *app) playerBar(c *ui.Context) {
 
 func (a *app) rhythmButtons(c *ui.Context) {
 	p := a.pal
+	swing := a.pl.MetronomeSwing()
+	if a.pl.Playing() {
+		c.After(16 * time.Millisecond)
+	}
 	tempo := "— BPM"
 	if bpm := a.pl.BPM(); bpm > 0 {
 		tempo = strconv.Itoa(bpm) + " BPM"
 	}
-	ui.Text(c.Key("bpm"), tempo).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted).Width(58).TextAlign(ui.End)
+	bpm := ui.ButtonBase(c.Key("bpm")).Width(58).FocusRing(false).Label(T("BPM Curve")).Children(func() {
+		ui.Text(c, tempo).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted).Width(58).TextAlign(ui.End)
+	})
+	if bpm.Clicked() {
+		a.bpmCurveOpen = !a.bpmCurveOpen
+	}
+	a.playerHoverPanel(c, bpm, "bpm-curve", T("BPM Curve"), &a.bpmCurveOpen, func() bool {
+		a.bpmCurveDetails(c)
+		return false
+	})
 	mix, mixLabel := p.faint, T("Enable Automix")
 	switch {
 	case a.pl.AutomixActive():
@@ -546,7 +597,7 @@ func (a *app) rhythmButtons(c *ui.Context) {
 	if a.pl.Metronome() {
 		click, clickLabel = p.accent, T("Disable Metronome")
 	}
-	b := iconButton(c.Key("metronome"), iconMetronome, 16, click, clickLabel)
+	b := metronomeButton(c.Key("metronome"), 16, click, clickLabel, float32(swing))
 	if b.Clicked() {
 		a.pl.SetMetronome(!a.pl.Metronome())
 	}
@@ -572,6 +623,95 @@ func (a *app) rhythmButtons(c *ui.Context) {
 		})
 		return keep
 	})
+}
+
+func metronomeButton(c *ui.Context, size float32, color ui.Color, label string, swing float32) ui.Element {
+	b := roundButton(c, size, color, label)
+	b.Children(func() {
+		ui.Box(c).Size(size, size).Children(func() {
+			ui.Icon(c, iconMetronome).Absolute().Left(0).Top(0).Size(size, size)
+			ui.Box(c).Absolute().Left(0).Top(0).Size(size, size).Draw(func(painter *ui.Painter, r ui.Rect) {
+				angle := float64(swing) * math.Pi / 180
+				pivotX, pivotY := r.X+r.W*12/24, r.Y+r.H*17/24
+				// The resting arm is vertical. Rotation around the bottom pivot
+				// then produces an actual left/right swing instead of a right-
+				// leaning pointer at zero degrees.
+				armX, armY := float32(0), -r.H*9/24
+				endX := pivotX + float32(float64(armX)*math.Cos(angle)-float64(armY)*math.Sin(angle))
+				endY := pivotY + float32(float64(armX)*math.Sin(angle)+float64(armY)*math.Cos(angle))
+				painter.StrokePath((&ui.Path{}).MoveTo(pivotX, pivotY).LineTo(endX, endY), max(1, size/12), color)
+			})
+		})
+	})
+	return b
+}
+
+func (a *app) bpmCurveDetails(c *ui.Context) {
+	p := a.pal
+	points := a.pl.BPMCurve()
+	ui.Column(c).Width(224).Gap(5).Children(func() {
+		if len(points) == 0 {
+			ui.Text(c, T("Analyzing BPM…")).FontSize(11).TextColor(p.muted)
+			return
+		}
+		lo, hi := points[0].BPM, points[0].BPM
+		for _, point := range points[1:] {
+			lo, hi = min(lo, point.BPM), max(hi, point.BPM)
+		}
+		plotLo, plotHi := lo-5, hi+5
+		duration := a.pl.Duration().Seconds()
+		if duration <= 0 {
+			duration = points[len(points)-1].At.Seconds()
+		}
+		plot := ui.Box(c.Key("bpm-plot")).Height(62).Background(p.press).Radius(7)
+		plot.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind != ui.InputPointerDown || ev.Button != 0 {
+				return false
+			}
+			if at := bpmSeekPosition(ev.X, plot.LayoutBounds().W, a.pl.Duration()); at >= 0 {
+				a.pl.Seek(at)
+				a.playbackMotion.position = at
+				a.playbackMotion.last = c.Now()
+				a.playbackMotion.valid = true
+			}
+			return true
+		})
+		plot.Draw(func(painter *ui.Painter, r ui.Rect) {
+			const maxSamples = 128
+			stride := max(1, len(points)/maxSamples)
+			xs := make([]float32, 0, maxSamples)
+			ys := make([]float32, 0, maxSamples)
+			lastX := float32(-1)
+			for i := 0; i < len(points); i += stride {
+				x := float32(min(1, max(0, points[i].At.Seconds()/duration)))
+				if x-lastX < 0.004 {
+					continue
+				}
+				lastX = x
+				xs = append(xs, x)
+				ys = append(ys, float32(points[i].BPM-plotLo)/float32(plotHi-plotLo))
+			}
+			painter.FillPath(chart.Area(r, xs, nil, ys, chart.CurveMonotone), p.accent.Alpha(0.12))
+			painter.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 1.6, p.accent)
+			pos := float32(a.playbackPosition(c).Seconds() / duration)
+			if pos >= 0 && pos <= 1 {
+				path := (&ui.Path{}).MoveTo(chart.X(r, pos), r.Y).LineTo(chart.X(r, pos), r.Y+r.H)
+				painter.StrokePath(path, 1, p.text.Alpha(0.45))
+			}
+		})
+		ui.Row(c).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, Tf("%d–%d BPM", lo, hi)).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
+			ui.Text(c, Tf("%s / %s", clock(a.playbackPosition(c)), clock(a.pl.Duration()))).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint)
+		})
+	})
+}
+
+func bpmSeekPosition(x, width float32, duration time.Duration) time.Duration {
+	if width <= 0 || duration <= 0 {
+		return -1
+	}
+	frac := min(1, max(0, float64(x/width)))
+	return time.Duration(frac * float64(duration))
 }
 
 func (a *app) playerHoverPanel(c *ui.Context, button ui.Element, key, label string, open *bool, body func() bool) {

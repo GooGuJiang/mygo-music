@@ -54,3 +54,17 @@ func TestScrubSeeksOnRelease(t *testing.T) {
 		t.Errorf("let go at 60%%, at %v", pos)
 	}
 }
+
+// Clicking the BPM plot maps its local x coordinate to a clamped track seek.
+func TestBPMSeekPosition(t *testing.T) {
+	duration := 2 * time.Minute
+	if got := bpmSeekPosition(75, 100, duration); got != 90*time.Second {
+		t.Fatalf("middle BPM plot seek = %v", got)
+	}
+	if got := bpmSeekPosition(-10, 100, duration); got != 0 {
+		t.Fatalf("left BPM plot seek = %v", got)
+	}
+	if got := bpmSeekPosition(120, 100, duration); got != duration {
+		t.Fatalf("right BPM plot seek = %v", got)
+	}
+}

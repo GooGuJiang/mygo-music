@@ -18,7 +18,7 @@ var iconDolby = fillIcon(`<path d="M0 3.564v16.872h2.488c4.648 0 8.438-3.788 8.4
 
 var (
 	iconAutomix   = strokeIcon(`<circle cx="9" cy="9" r="6"/><circle cx="15" cy="15" r="6"/>`)
-	iconMetronome = strokeIcon(`<path d="M4 21 9 4h6l5 17H4zm8-4 5-9M8 17h8"/>`)
+	iconMetronome = strokeIcon(`<path d="M4 21 9 4h6l5 17H4zM8 17h8"/>`)
 	iconPlay      = fillIcon(`<path d="M7 4.6v14.8c0 .8.9 1.3 1.6.9l12-7.4c.6-.4.6-1.3 0-1.7l-12-7.4C7.9 3.3 7 3.8 7 4.6z"/>`)
 	iconPause     = fillIcon(`<rect x="5.5" y="4" width="4.5" height="16" rx="1.4"/><rect x="14" y="4" width="4.5" height="16" rx="1.4"/>`)
 	iconNext      = fillIcon(`<path d="M3 5.6v12.8c0 .8.9 1.3 1.6.8l9.4-6.4c.6-.4.6-1.2 0-1.6L4.6 4.8C3.9 4.3 3 4.8 3 5.6z"/><path d="M12 5.6v12.8c0 .8.9 1.3 1.6.8l9.4-6.4c.6-.4.6-1.2 0-1.6l-9.4-6.4c-.7-.5-1.6 0-1.6.8z" transform="translate(-1.5 0)"/>`)

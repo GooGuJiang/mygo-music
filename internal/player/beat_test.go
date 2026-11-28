@@ -21,6 +21,54 @@ func TestMetronomeClickCrossesDecoderBlocks(t *testing.T) {
 	}
 }
 
+// BPM points convert Beat This beat intervals into a bounded local tempo curve.
+func TestBPMPoints(t *testing.T) {
+	events := make([]beatEvent, 0, 5)
+	for i := 0; i < 5; i++ {
+		events = append(events, beatEvent{at: time.Duration(i) * 500 * time.Millisecond})
+	}
+	points := bpmPoints(events)
+	if len(points) != 4 || points[0].BPM != 120 || points[3].At != 2*time.Second {
+		t.Fatalf("bpm points = %#v", points)
+	}
+	// A single half-beat decision during a tempo change must not become a
+	// vertical spike in the curve.
+	events = []beatEvent{
+		{at: 0}, {at: 500 * time.Millisecond}, {at: 750 * time.Millisecond},
+		{at: 1250 * time.Millisecond}, {at: 1750 * time.Millisecond},
+	}
+	points = bpmPoints(events)
+	if points[1].BPM != 120 {
+		t.Fatalf("isolated tempo outlier was not smoothed: %#v", points)
+	}
+}
+
+// Dense drum onsets between two beats are removed before the metronome is scheduled.
+func TestCleanBeatEventsRemovesSubdivision(t *testing.T) {
+	events := []beatEvent{
+		{at: 0, bar: true},
+		{at: 500 * time.Millisecond},
+		{at: 750 * time.Millisecond},
+		{at: 1000 * time.Millisecond},
+		{at: 1500 * time.Millisecond},
+	}
+	clean := cleanBeatEvents(events)
+	if len(clean) != 4 || clean[1].at != 500*time.Millisecond || clean[2].at != time.Second {
+		t.Fatalf("cleaned events = %#v", clean)
+	}
+}
+
+// A fast grid with one quantization-sized interval still reports its local BPM.
+func TestBPMAcceptsFastQuantizedGrid(t *testing.T) {
+	timeline := &beatTimeline{start: 0, end: 4 * time.Second}
+	for _, at := range []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 650 * time.Millisecond, 850 * time.Millisecond, 1050 * time.Millisecond} {
+		timeline.events = append(timeline.events, beatEvent{at: at})
+	}
+	if bpm := timeline.bpm(800 * time.Millisecond); bpm < 270 || bpm > 315 {
+		t.Fatalf("fast grid BPM = %d", bpm)
+	}
+}
+
 // Changing click gain takes effect on the playing stream, and muting leaves the music untouched.
 func TestMetronomeVolumeOnPlayingStream(t *testing.T) {
 	music := make([]float32, 2*48000*60/1000)

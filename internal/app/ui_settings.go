@@ -14,6 +14,7 @@ import (
 	"mygo-music/internal/i18n"
 	"mygo-music/internal/local"
 	"mygo-music/internal/music"
+	"mygo-music/internal/player"
 	"mygo-music/internal/plugin"
 )
 
@@ -448,6 +449,28 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 		row(T("Even Out Loudness"), T("Adjust each song's volume by what its plugin measured of it, for them to sound as loud as each other"), func() {
 			if ui.Switch(c.Key("normalize"), &s.Normalize).Label(T("Even Out Loudness")).Changed() {
 				a.pl.SetVolume(a.volume)
+				a.changed()
+			}
+		})
+		row(T("Metronome Sound"), T("Choose the click sound used by the player metronome"), func() {
+			sounds := player.MetronomeSounds()
+			labels := make([]string, len(sounds))
+			at := 0
+			for i, sound := range sounds {
+				labels[i] = sound.Label
+				if sound.ID == s.MetronomeSound {
+					at = i
+				}
+			}
+			if i, ok := choice(c, "metronome-sound", T("Metronome Sound"), labels, at); ok {
+				s.MetronomeSound = sounds[i].ID
+				a.pl.SetMetronomeSound(s.MetronomeSound)
+				a.changed()
+			}
+		})
+		row(T("Metronome Echo"), T("Add a short echo tail to the selected metronome sound"), func() {
+			if ui.Switch(c.Key("metronome-echo"), &s.MetronomeEcho).Label(T("Metronome Echo")).Changed() {
+				a.pl.SetMetronomeEcho(s.MetronomeEcho)
 				a.changed()
 			}
 		})

@@ -96,6 +96,61 @@ func buildTrackSections(segments []structureSegment) []TrackSection {
 	return out
 }
 
+// buildTrackSectionsWithAudio builds display sections from LinkSeg-9c and promotes any
+// audible musical segment (>= -42 dBFS, e.g. quiet ambient synth intros) that LinkSeg
+// conservatively tagged as Silence to its strongest non-silence musical class.
+func buildTrackSectionsWithAudio(st *structureAnalysis, energy []automixEnergy) []TrackSection {
+	if st == nil || len(st.segments) == 0 {
+		return nil
+	}
+	const audibleFloor = 6.3e-5 // ~ -42 dBFS mean power
+	segs := make([]structureSegment, len(st.segments))
+	copy(segs, st.segments)
+	if len(energy) > 0 && len(st.label) == len(st.beatTimes) {
+		for i := range segs {
+			if segs[i].label != sectionSilence {
+				continue
+			}
+			lo := max(0, int(segs[i].start/automixFeatureStep))
+			hi := min(len(energy), int(segs[i].end/automixFeatureStep))
+			if hi <= lo {
+				continue
+			}
+			var sum float64
+			for _, e := range energy[lo:hi] {
+				sum += e.level
+			}
+			if sum/float64(hi-lo) < audibleFloor {
+				continue
+			}
+			// Audible music: vote among non-silence classes (1..sectionClassCount-1).
+			var sums [sectionClassCount]float64
+			for b, t := range st.beatTimes {
+				if t >= segs[i].start && t < segs[i].end {
+					for c := 1; c < sectionClassCount; c++ {
+						sums[c] += float64(st.label[b][c])
+					}
+				}
+			}
+			bestC, bestV := sectionInst, -1.0
+			for c := 1; c < sectionClassCount; c++ {
+				if sums[c] > bestV {
+					bestC, bestV = c, sums[c]
+				}
+			}
+			if bestV <= 0 {
+				if i == 0 {
+					bestC = sectionIntro
+				} else if i == len(segs)-1 {
+					bestC = sectionOutro
+				}
+			}
+			segs[i].label = bestC
+		}
+	}
+	return buildTrackSections(segs)
+}
+
 var errStructureUnavailable = errors.New("LinkSeg structure model is unavailable")
 
 type structureSegment struct {
@@ -532,14 +587,28 @@ func decodeMono22k(ctx context.Context, s stream, start, span time.Duration) ([]
 	if err := s.SetPosition(startFrame); err != nil {
 		return nil, nil, err
 	}
+	var maxFrames int64
+	if span > 0 {
+		maxFrames = int64(span.Seconds() * float64(rate))
+	} else if total := s.Len(); total > startFrame {
+		maxFrames = total - startFrame
+	} else {
+		maxFrames = int64(10 * 60 * rate)
+	}
+	mono, energy, _, err := decodeMono22kChunk(ctx, s, maxFrames)
+	return mono, energy, err
+}
+
+// decodeMono22kChunk reads up to maxFrames sequentially from s's current position without seeking,
+// avoiding VBR SetPosition drift or premature EOF errors during progressive streaming.
+func decodeMono22kChunk(ctx context.Context, s stream, maxFrames int64) ([]float32, []automixEnergy, bool, error) {
+	rate := s.SampleRate()
+	if s.Channels() != 2 || rate < 16000 || rate > 192000 {
+		return nil, nil, false, errors.New("unsupported stream format for structure analysis")
+	}
 	const targetRate = 22050
-	maxFrames := int64(span.Seconds() * float64(rate))
 	if maxFrames <= 0 {
-		if total := s.Len(); total > startFrame {
-			maxFrames = total - startFrame
-		} else {
-			maxFrames = int64(10 * 60 * rate) // cap unknown length at 10 minutes
-		}
+		maxFrames = int64(10 * 60 * rate)
 	}
 	hop := max(1, rate/20) // 50ms energy bin
 	lowStep := 1 - math.Exp(-2*math.Pi*180/float64(rate))
@@ -549,16 +618,14 @@ func decodeMono22k(ctx context.Context, s stream, start, span time.Duration) ([]
 	binCount := 0
 
 	ratio := float64(rate) / float64(targetRate)
-	var mono []float32
-	if maxFrames > 0 {
-		mono = make([]float32, 0, int(float64(maxFrames)/ratio)+16)
-	}
+	mono := make([]float32, 0, int(float64(maxFrames)/ratio)+16)
 	var energy []automixEnergy
 	buf := make([]float32, 2*4096)
 	var totalRead int64
 	var srcPos float64
 	var prevMono float32
 	hasPrev := false
+	hitEOF := false
 
 	for totalRead < maxFrames && ctx.Err() == nil {
 		want := int(min(int64(len(buf)/2), maxFrames-totalRead)) * 2
@@ -599,13 +666,14 @@ func decodeMono22k(ctx context.Context, s stream, start, span time.Duration) ([]
 		}
 		totalRead += int64(frames)
 		if err != nil && err != io.EOF {
-			return nil, nil, err
+			return mono, energy, false, err
 		}
 		if frames == 0 || err == io.EOF {
+			hitEOF = true
 			break
 		}
 	}
-	return mono, energy, ctx.Err()
+	return mono, energy, hitEOF, ctx.Err()
 }
 
 // analyzeTrackStructure runs LinkSeg-7c over the full track using detected beats (or a uniform

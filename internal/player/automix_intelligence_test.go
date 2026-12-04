@@ -371,3 +371,36 @@ func TestAutomixLongPhraseBeatmatchAndBassSwap(t *testing.T) {
 		t.Fatalf("expected %v pair windows for 3m tracks, got out=%v in=%v", automixPairWindow, outEnd-outStart, inEnd-inStart)
 	}
 }
+
+// Regression test: an audible musical intro conservatively tagged as Silence by LinkSeg
+// promotes to its runner-up musical class (Intro), whereas true dead silence stays Silence.
+func TestBuildTrackSectionsPromotesAudibleSilence(t *testing.T) {
+	st := &structureAnalysis{
+		beatTimes: []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second, 25 * time.Second},
+		label: [][sectionClassCount]float32{
+			{sectionSilence: 0.55, sectionIntro: 0.40},
+			{sectionSilence: 0.55, sectionIntro: 0.40},
+			{sectionVerse: 0.90},
+			{sectionSilence: 0.95, sectionOutro: 0.04},
+			{sectionSilence: 0.95, sectionOutro: 0.04},
+		},
+		segments: []structureSegment{
+			{start: 0, end: 10 * time.Second, label: sectionSilence},
+			{start: 10 * time.Second, end: 20 * time.Second, label: sectionVerse},
+			{start: 20 * time.Second, end: 30 * time.Second, label: sectionSilence},
+		},
+	}
+	energy := make([]automixEnergy, int(30*time.Second/automixFeatureStep))
+	for i := range energy {
+		at := time.Duration(i) * automixFeatureStep
+		if at < 20*time.Second {
+			energy[i].level = 0.01 // audible music (-20 dBFS)
+		} else {
+			energy[i].level = 1e-7 // true dead silence (-70 dBFS)
+		}
+	}
+	secs := buildTrackSectionsWithAudio(st, energy)
+	if len(secs) != 3 || secs[0].Kind != SectionIntro || secs[0].Label != "Intro" || secs[2].Kind != SectionSilence {
+		t.Fatalf("unexpected promoted sections: %+v", secs)
+	}
+}

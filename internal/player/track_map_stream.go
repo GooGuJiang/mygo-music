@@ -310,7 +310,7 @@ func (s *demucsStream) runStructureWindow(ctx context.Context, mono []float32, e
 		st.fadeOutStart, st.silenceStart = detectFadeOut(winLen, energy, 0, st)
 		st.introEnd = detectIntroEntry(winLen, energy, 0, st)
 	}
-	secs := buildTrackSections(st.segments)
+	secs := buildTrackSectionsWithAudio(st, energy)
 	if winStart > 0 {
 		for i := range secs {
 			secs[i].Start += winStart
@@ -371,29 +371,41 @@ func (s *demucsStream) publishTrackMap(sections []TrackSection, chords []TrackCh
 	s.engine.changed()
 }
 
-// analyzeNormalTrackMapStreaming decodes a normal-length track (<= 8 min) sequentially in 24s chunks,
-// publishing chords on every chunk (~0.3s latency) and progressively refining LinkSeg-9c sections
-// at 24s / 72s / 160s / full-track milestones, with immediate seek-ahead prioritization.
+// analyzeNormalTrackMapStreaming decodes a normal-length track (<= 8 min) sequentially without
+// repeated VBR seeks, publishing chords on every 24s chunk (~0.3s latency), refining LinkSeg-9c
+// progressively across milestones, and guaranteeing a final full-track structure pass at EOF.
 func (s *demucsStream) analyzeNormalTrackMapStreaming(ctx context.Context, decoder stream, length, rate time.Duration) {
 	var (
-		fullMono      []float32
-		fullEnergy    []automixEnergy
-		sections      []TrackSection
-		chords        []TrackChord
-		seekCovered   []timeRange
-		scannedEnd    time.Duration
-		lastStructEnd time.Duration
+		fullMono    []float32
+		fullEnergy  []automixEnergy
+		sections    []TrackSection
+		chords      []TrackChord
+		seekCovered []timeRange
+		scannedEnd  time.Duration
 	)
 	currentPos := func() time.Duration {
 		return time.Duration(s.position.Load()) * time.Second / rate
 	}
+	if err := decoder.SetPosition(0); err != nil {
+		return
+	}
+	seqSynced := true
+	milestones := [...]time.Duration{
+		24 * time.Second,
+		72 * time.Second,
+		144 * time.Second,
+		240 * time.Second,
+		360 * time.Second,
+	}
+	nextMilestone := 0
 
-	for scannedEnd < length && ctx.Err() == nil {
+	for ctx.Err() == nil {
 		// If the listener jumped well ahead of the sequential scan, prioritize a quick window at the playhead.
 		at := currentPos()
 		if at > scannedEnd+4*time.Second && at < length-time.Second && !rangeCovers(seekCovered, at) {
 			jStart := max(time.Duration(0), at-streamChunkOverlap)
 			jEnd := min(length, jStart+streamChunkDuration)
+			seqSynced = false
 			if jMono, jEnergy, err := decodeMono22k(ctx, decoder, jStart, jEnd-jStart); err == nil && len(jMono) >= streamSampleRate {
 				actualEnd := min(length, jStart+time.Duration(len(jMono))*time.Second/streamSampleRate)
 				if ch := s.runChordChunk(ctx, jMono, jStart, jStart, actualEnd); len(ch) > 0 {
@@ -410,69 +422,78 @@ func (s *demucsStream) analyzeNormalTrackMapStreaming(ctx context.Context, decod
 			}
 		}
 
-		span := min(streamChunkDuration, length-scannedEnd)
-		chunkMono, chunkEnergy, err := decodeMono22k(ctx, decoder, scannedEnd, span)
-		if err != nil || ctx.Err() != nil {
+		if !seqSynced {
+			seekFrame := scannedEnd.Nanoseconds() * int64(decoder.SampleRate()) / int64(time.Second)
+			if err := decoder.SetPosition(seekFrame); err != nil {
+				break
+			}
+			seqSynced = true
+		}
+
+		chunkFrames := int64(streamChunkDuration.Seconds() * float64(decoder.SampleRate()))
+		chunkMono, chunkEnergy, hitEOF, err := decodeMono22kChunk(ctx, decoder, chunkFrames)
+		if ctx.Err() != nil {
 			return
 		}
-		if len(chunkMono) == 0 {
-			break
-		}
-		chunkStart := scannedEnd
-		chunkActualDur := time.Duration(len(chunkMono)) * time.Second / streamSampleRate
-		chunkEnd := min(length, chunkStart+chunkActualDur)
+		if len(chunkMono) > 0 {
+			chunkStart := scannedEnd
+			chunkActualDur := time.Duration(len(chunkMono)) * time.Second / streamSampleRate
+			chunkEnd := chunkStart + chunkActualDur
 
-		// Build overlap slice from the tail of fullMono + new chunk for artifact-free chunked ChordNet.
-		overlapSamples := min(len(fullMono), int(streamChunkOverlap/time.Second)*streamSampleRate)
-		chordInput := chunkMono
-		chordInputStart := chunkStart
-		trimStart := chunkStart
-		if overlapSamples > 0 {
-			chordInput = make([]float32, overlapSamples+len(chunkMono))
-			copy(chordInput, fullMono[len(fullMono)-overlapSamples:])
-			copy(chordInput[overlapSamples:], chunkMono)
-			chordInputStart = max(time.Duration(0), chunkStart-time.Duration(overlapSamples)*time.Second/streamSampleRate)
-			// Refine the trailing 1s of the previous chunk now that it has right-hand context.
-			trimStart = chordInputStart + streamChunkTrimMargin
-		}
-		trimEnd := chunkEnd
-		if chunkEnd < length-streamChunkTrimMargin {
-			// Leave the last 1s to be refined cleanly by the next overlapping chunk, while still publishing
-			// up to chunkEnd right away so there is never a gap at the live edge.
-			trimEnd = chunkEnd
-		}
+			// Build overlap slice from the tail of fullMono + new chunk for artifact-free chunked ChordNet.
+			overlapSamples := min(len(fullMono), int(streamChunkOverlap/time.Second)*streamSampleRate)
+			chordInput := chunkMono
+			chordInputStart := chunkStart
+			trimStart := chunkStart
+			if overlapSamples > 0 {
+				chordInput = make([]float32, overlapSamples+len(chunkMono))
+				copy(chordInput, fullMono[len(fullMono)-overlapSamples:])
+				copy(chordInput[overlapSamples:], chunkMono)
+				chordInputStart = max(time.Duration(0), chunkStart-time.Duration(overlapSamples)*time.Second/streamSampleRate)
+				// Refine the trailing 1s of the previous chunk now that it has right-hand context.
+				trimStart = chordInputStart + streamChunkTrimMargin
+			}
+			trimEnd := chunkEnd
 
-		fullMono = append(fullMono, chunkMono...)
-		fullEnergy = append(fullEnergy, chunkEnergy...)
-		scannedEnd = chunkEnd
+			fullMono = append(fullMono, chunkMono...)
+			fullEnergy = append(fullEnergy, chunkEnergy...)
+			scannedEnd = chunkEnd
 
-		if ch := s.runChordChunk(ctx, chordInput, chordInputStart, trimStart, trimEnd); len(ch) > 0 {
-			chords = mergeTrackChords(chords, ch, trimStart, trimEnd)
-			s.publishTrackMap(sections, chords, nil)
-		}
+			if ch := s.runChordChunk(ctx, chordInput, chordInputStart, trimStart, trimEnd); len(ch) > 0 {
+				chords = mergeTrackChords(chords, ch, trimStart, trimEnd)
+				s.publishTrackMap(sections, chords, nil)
+			}
 
-		actualTotal := time.Duration(len(fullMono)) * time.Second / streamSampleRate
-		doneReading := scannedEnd >= length || chunkActualDur < span-500*time.Millisecond
-		shouldStruct := doneReading ||
-			lastStructEnd == 0 ||
-			(actualTotal >= 72*time.Second && lastStructEnd < 60*time.Second) ||
-			(actualTotal >= 160*time.Second && lastStructEnd < 140*time.Second)
-
-		if shouldStruct && ctx.Err() == nil && actualTotal >= 4*time.Second {
-			secs, fullSt := s.runStructureWindow(ctx, fullMono, fullEnergy, 0, actualTotal, doneReading)
-			if len(secs) > 0 {
-				if doneReading {
-					sections = secs
-				} else {
+			actualTotal := time.Duration(len(fullMono)) * time.Second / streamSampleRate
+			hitMilestone := false
+			for nextMilestone < len(milestones) && actualTotal >= milestones[nextMilestone] {
+				hitMilestone = true
+				nextMilestone++
+			}
+			if !hitEOF && hitMilestone && ctx.Err() == nil && actualTotal >= 4*time.Second {
+				if secs, _ := s.runStructureWindow(ctx, fullMono, fullEnergy, 0, actualTotal, false); len(secs) > 0 {
 					sections = mergeTrackSections(sections, secs, 0, actualTotal)
+					s.publishTrackMap(sections, chords, nil)
 				}
-				lastStructEnd = actualTotal
-				s.publishTrackMap(sections, chords, fullSt)
 			}
 		}
 
-		if doneReading {
+		if err != nil || hitEOF || scannedEnd >= length+2*time.Second || len(chunkMono) == 0 {
 			break
+		}
+	}
+
+	// Guaranteed final full-track LinkSeg-9c pass so tracks never stay stuck at a mid-song milestone.
+	actualTotal := time.Duration(len(fullMono)) * time.Second / streamSampleRate
+	if ctx.Err() == nil && actualTotal >= 4*time.Second {
+		if secs, fullSt := s.runStructureWindow(ctx, fullMono, fullEnergy, 0, actualTotal, true); len(secs) > 0 {
+			// If metadata duration is slightly longer than decoded audio (common in MP3/AAC),
+			// extend the final section cleanly to the bar end so no blank gap appears at the tail.
+			if length > actualTotal && length-actualTotal <= 5*time.Second {
+				secs[len(secs)-1].End = length
+			}
+			sections = secs
+			s.publishTrackMap(sections, chords, fullSt)
 		}
 	}
 }

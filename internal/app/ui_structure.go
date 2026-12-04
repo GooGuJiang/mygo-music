@@ -65,17 +65,17 @@ func sectionColor(kind int, accent ui.Color) ui.Color {
 }
 
 // drawScrubberSections paints colored LinkSeg-9c section bands and crisp boundary dividers
-// along the progress bar track while preserving played/unplayed contrast and smoke effects.
+// along the progress bar track while keeping played vs unplayed regions cleanly separated.
 func drawScrubberSections(p *ui.Painter, r ui.Rect, y, thick, head float32, sections []player.TrackSection, dur float64, accent ui.Color, hot, smoking bool) {
 	if len(sections) == 0 || dur <= 0 || r.W <= 0 {
 		return
 	}
-	unplayedAlpha := float32(0.32)
+	unplayedAlpha := float32(0.34)
 	if hot {
-		unplayedAlpha = 0.46
+		unplayedAlpha = 0.48
 	}
 	radius := thick / 2
-	for i, sec := range sections {
+	for _, sec := range sections {
 		if sec.Kind == player.SectionSilence || sec.Label == "" {
 			continue
 		}
@@ -88,17 +88,37 @@ func drawScrubberSections(p *ui.Painter, r ui.Rect, y, thick, head float32, sect
 		if x1-x0 < 1 {
 			continue
 		}
-		// Base section tint over the full segment width.
-		segRadius := float32(0)
-		if i == 0 || i == len(sections)-1 {
-			segRadius = radius
-		}
-		p.Fill(ui.Rect{X: x0, Y: y, W: x1 - x0, H: thick}, col.Alpha(unplayedAlpha), segRadius)
-		// Vivid played fill over the played portion of this section (unless comet smoke owns it).
-		if !smoking && head > x0 {
-			playedEnd := min(head, x1)
-			if playedEnd-x0 >= 0.5 {
-				p.Fill(ui.Rect{X: x0, Y: y, W: playedEnd - x0, H: thick}, col.Alpha(0.92), segRadius)
+		atLeft := x0 <= r.X+0.5
+		atRight := x1 >= r.X+r.W-0.5
+		if smoking {
+			segR := float32(0)
+			if atLeft || atRight {
+				segR = radius
+			}
+			p.Fill(ui.Rect{X: x0, Y: y, W: x1 - x0, H: thick}, col.Alpha(unplayedAlpha), segR)
+		} else {
+			// Paint played and unplayed halves separately so unplayed tint never washes out played fill.
+			if head > x0 {
+				playedEnd := min(head, x1)
+				if playedEnd-x0 >= 0.5 {
+					segR := float32(0)
+					if atLeft && playedEnd >= x1-0.5 && atRight {
+						segR = radius
+					} else if atLeft {
+						segR = radius
+					}
+					p.Fill(ui.Rect{X: x0, Y: y, W: playedEnd - x0, H: thick}, col.Alpha(0.95), segR)
+				}
+			}
+			if x1 > head {
+				unplayedStart := max(head, x0)
+				if x1-unplayedStart >= 0.5 {
+					segR := float32(0)
+					if atRight {
+						segR = radius
+					}
+					p.Fill(ui.Rect{X: unplayedStart, Y: y, W: x1 - unplayedStart, H: thick}, col.Alpha(unplayedAlpha), segR)
+				}
 			}
 		}
 		// Subtle boundary divider tick between sections.

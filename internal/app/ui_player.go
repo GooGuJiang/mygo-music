@@ -147,11 +147,11 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		if got, ok := pl.Downloaded(); ok && float32(got) < 1 {
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * float32(got), H: thick}, track, thick/2)
 		}
-		if len(sections) > 0 && dur > 0 {
-			drawScrubberSections(p, r, y, thick, head, sections, dur, marker, hot, smoking > 0.01)
-		}
 		played := ui.Rect{X: r.X, Y: y, W: max(thick, head-r.X), H: thick}
 		if smoking > 0.01 {
+			if len(sections) > 0 && dur > 0 {
+				drawScrubberSections(p, r, y, thick, head, sections, dur, marker, hot, true)
+			}
 			// A streak of light, brightest at the head.
 			p.FillGradient(played, ui.LinearGradient{Angle: 90, Oklab: true,
 				From: fill.Mix(smoke, smoking).Alpha(0.3), To: fill.Mix(smoke, 0.8*smoking)}, thick/2)
@@ -164,8 +164,13 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 			p.Shadow(ui.Rect{X: head, Y: cy}, 0, 0, 0, glow, 2.5+2.5*bass, smoke.Alpha(0.95*smoking))
 			core := thick * (1 + 0.25*bass)
 			p.Fill(ui.Rect{X: head - core/2, Y: cy - core/2, W: core, H: core}, white.Mix(smoke, 0.15).Alpha(smoking), core/2)
-		} else if len(sections) == 0 {
+		} else {
+			// Always paint the base played progress first so Silence segments or not-yet-scanned
+			// streaming regions behind the playhead never appear as an unplayed gray gap.
 			p.Fill(played, fill, thick/2)
+			if len(sections) > 0 && dur > 0 {
+				drawScrubberSections(p, r, y, thick, head, sections, dur, marker, hot, false)
+			}
 		}
 		if hasPoint && dur > 0 {
 			x := r.X + r.W*float32(min(1, max(0, point.Seconds()/dur)))

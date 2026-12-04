@@ -2,6 +2,16 @@
 
 All notable changes to MyGo Music are written down here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.1.37] - 2026-12-04
+
+### Fixed
+
+- Fixed played progress bar segments appearing gray and unfilled across `Silence` sections or unscanned streaming regions by always painting the base played fill first and separating played/unplayed section band overlays cleanly.
+- Promoted audible musical sections (`>= -42 dBFS`, such as soft ambient intros) that LinkSeg-9c conservatively classified as `Silence` to their strongest non-silence musical class while keeping true dead silence untouched for AutoMix.
+- Fixed streaming structure analysis sometimes stopping at the `160 s` milestone on longer tracks by switching sequential streaming to zero-seek chunk decoding and guaranteeing a final full-track LinkSeg-9c pass after EOF.
+
+[0.1.37]: https://github.com/GooGuJiang/mygo-music/compare/v0.1.36...v0.1.37
+
 ## [0.1.36] - 2026-12-04
 
 ### Added

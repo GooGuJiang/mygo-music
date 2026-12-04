@@ -152,6 +152,7 @@ type app struct {
 	volumeOpen          bool // the volume popover of the player bar shows
 	metronomeVolumeOpen bool
 	automixInfoOpen     bool
+	bpmCurveOpen        bool
 	volumesDirty        bool
 	volumeSaveAt        time.Time
 	dolbyOpen           bool
@@ -162,6 +163,7 @@ type app struct {
 	// bars, which show their scroll edges then.
 	underTop, underBottom bool
 	barScrub              scrubState
+	playbackMotion        playbackMotion
 	npScrub               scrubState
 	backdropCache         backdropCache // the backdrop of Now Playing, as last painted
 	npArt                 *artwork      // the cover whose colors Now Playing shows
@@ -372,6 +374,7 @@ func Run() error {
 		a.pl.Quality = func() string { return a.settings.Quality }
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
 		a.pl.Automix = func() bool { return a.settings.Automix }
+		a.pl.AutomixPitchShift = func() bool { return a.settings.AutomixPitchShift }
 		if dolbySupported {
 			a.pl.Dolby = a.settings.dolbyProfile
 			a.pl.Demucs = a.settings.demucsMode

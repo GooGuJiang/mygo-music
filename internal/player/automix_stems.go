@@ -62,6 +62,9 @@ func planAutomixStems(out, in *beatTimeline, plan *automixPlan) automixStemTimin
 		if !a.known || !b.known {
 			continue
 		}
+		if plan.pitchSemitones != 0 {
+			a.chroma = rotateChroma(a.chroma, plan.pitchSemitones)
+		}
 		samples = append(samples, automixStemSample{at, a, b})
 		dualVocal := min(a.vocal, b.vocal)
 		vocalPeak = max(vocalPeak, dualVocal)

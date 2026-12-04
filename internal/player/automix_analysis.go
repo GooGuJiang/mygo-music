@@ -21,26 +21,73 @@ type automixPair struct {
 	out, in     *beatTimeline
 	stemsReady  bool
 	nativeReady bool
+	beatless    bool
 	loop        *automixLoopAudio
 	native      *automixNativeMix
+	echoOut     *automixLoopAudio
+	echoCut     automixEchoCut
 }
 
 func analyzeAutomixPair(ctx context.Context, engine *demucsEngine, out, in stream, end time.Duration, publish func(*automixPair)) {
-	a, dryA, err := detectBeats(ctx, engine, out, max(0, end-automixWindow), automixWindow)
-	if err != nil || len(automixDownbeats(a)) < 2 {
+	analyzeAutomixPairWithCache(ctx, engine, out, in, end, nil, nil, publish)
+}
+
+func analyzeAutomixPairWithCache(ctx context.Context, engine *demucsEngine, out, in stream, end time.Duration, outFullBeats []beatEvent, cachedOutStruct *structureAnalysis, publish func(*automixPair)) {
+	inEnd := time.Duration(0)
+	if frames := in.Len(); frames > 0 && in.SampleRate() > 0 {
+		inEnd = time.Duration(frames) * time.Second / time.Duration(in.SampleRate())
+	}
+	// Step 1: Full-track LinkSeg-9c structure & fade-out/silence analysis (reuse active track cache when available).
+	outStruct := cachedOutStruct
+	if outStruct == nil {
+		outStruct, _ = analyzeTrackStructure(ctx, engine, out, end, outFullBeats)
+	}
+	if ctx.Err() != nil {
 		return
 	}
-	b, dryB, err := detectBeats(ctx, engine, in, 0, automixWindow)
-	if err != nil || len(automixDownbeats(b)) < 2 {
+	var inStruct *structureAnalysis
+	if inEnd > 0 {
+		inStruct, _ = analyzeTrackStructure(ctx, engine, in, inEnd, nil)
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	outStart, outWindowEnd, inStart, inWindowEnd := selectAutomixWindows(outStruct, inStruct, end, max(inEnd, automixWindow))
+	outSpan := min(automixWindow, max(4*time.Second, outWindowEnd-outStart))
+	inSpan := min(automixWindow, max(4*time.Second, inWindowEnd-inStart))
+
+	// Step 2: Beat This rhythm tracking on the true musical exit & entry windows.
+	a, dryA, err := detectBeats(ctx, engine, out, outStart, outSpan)
+	if err != nil {
 		return
 	}
+	b, dryB, err := detectBeats(ctx, engine, in, inStart, inSpan)
+	if err != nil {
+		return
+	}
+	a.structure, b.structure = outStruct, inStruct
 	a.tones, a.energy = analyzeTones(ctx, dryA, out.SampleRate(), a.start), analyzeAutomixEnergy(ctx, dryA, out.SampleRate())
 	b.tones, b.energy = analyzeTones(ctx, dryB, in.SampleRate(), b.start), analyzeAutomixEnergy(ctx, dryB, in.SampleRate())
 	if ctx.Err() != nil {
 		return
 	}
+
+	// Step 3: ChordNet 2E1D harmonic analysis on both candidate windows (graceful fallback if unavailable).
+	a.chords = analyzeAutomixChords(ctx, engine, dryA, out.SampleRate(), a.start)
+	b.chords = analyzeAutomixChords(ctx, engine, dryB, in.SampleRate(), b.start)
+	if ctx.Err() != nil {
+		return
+	}
+
+	// Step 4: Beatless / rubato / acoustic / classical fallback (Mode 5) instead of aborting!
+	if len(automixDownbeats(a)) < 2 || len(automixDownbeats(b)) < 2 {
+		publish(&automixPair{out: a, in: b, stemsReady: true, nativeReady: true, beatless: true})
+		return
+	}
+
 	matched := matchBars(a, b, end, 0).count > 0
-	if a.end+100*time.Millisecond < end {
+	effectiveEnd := effectiveOutroEnd(a, end)
+	if a.end+100*time.Millisecond < effectiveEnd {
 		publish(&automixPair{out: a, in: b, stemsReady: true})
 		return
 	}
@@ -56,6 +103,8 @@ func analyzeAutomixPair(ctx context.Context, engine *demucsEngine, out, in strea
 		split: make([][2 * demucsOther]float32, min(len(stemsB), int(automixNativeIntro/automixFeatureStep))*(rateB/20))}
 	var loop *automixLoopAudio
 	var native *automixNativeMix
+	var echoOut *automixLoopAudio
+	var echoCut automixEchoCut
 	nativeReady := false
 	const block = 40 // Two seconds of features fit one padded Demucs request.
 	for offset := 0; offset < max(len(stemsA), len(stemsB)) && ctx.Err() == nil; offset += block {
@@ -76,14 +125,28 @@ func analyzeAutomixPair(ctx context.Context, engine *demucsEngine, out, in strea
 				loop = renderAutomixLoop(cut, a, rateA, old.first, dryA, old.split)
 			}
 		}
-		// Score both kinds of outgoing cue after enough audio to cover the longest loop.
+		// Score native pickup & DJ echo-out once enough stem audio is separated.
 		if !nativeReady && (finished || aStart*(rateA/20) <= old.first && bEnd*(rateB/20) >= len(next.split)) {
 			nativeReady = true
 			if cut := planAutomixNative(&withStemsA, &withStemsB, end); cut.lead > 0 {
 				native = renderAutomixNative(cut, old, next)
 			}
+			if ec := planAutomixEchoOut(&withStemsA, &withStemsB, end, 0); ec.pivot > 0 {
+				if rendered := renderAutomixEchoOut(ec, old); rendered != nil {
+					echoOut, echoCut = rendered, ec
+				}
+			}
 		}
-		publish(&automixPair{out: &withStemsA, in: &withStemsB, stemsReady: finished, nativeReady: nativeReady, loop: loop, native: native})
+		publish(&automixPair{
+			out:         &withStemsA,
+			in:          &withStemsB,
+			stemsReady:  finished,
+			nativeReady: nativeReady,
+			loop:        loop,
+			native:      native,
+			echoOut:     echoOut,
+			echoCut:     echoCut,
+		})
 		if finished {
 			return
 		}

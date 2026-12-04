@@ -12,8 +12,14 @@ $vars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $archive = Join-Path $work $archiveName
-    curl.exe -fsSL --retry 2 --connect-timeout 15 -o $archive "https://breakfastquay.com/files/releases/$archiveName"
-    if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $hash) {
+    $cached = Join-Path $destination $archiveName
+    if (Test-Path -LiteralPath $cached) {
+        Copy-Item -LiteralPath $cached -Destination $archive
+    } else {
+        curl.exe -fsSL --retry 2 --connect-timeout 15 -o $archive "https://breakfastquay.com/files/releases/$archiveName"
+        if ($LASTEXITCODE) { throw 'Could not download the Rubber Band source archive.' }
+    }
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $hash) {
         throw 'Could not verify the Rubber Band source archive.'
     }
     tar.exe -xf $archive -C $work

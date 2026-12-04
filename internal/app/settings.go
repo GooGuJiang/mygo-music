@@ -69,6 +69,8 @@ type settings struct {
 	// Volume is where the volume was left, from 0 to 1.
 	Volume          float64 `json:"volume"`
 	MetronomeVolume float64 `json:"metronomeVolume"`
+	MetronomeSound  string  `json:"metronomeSound,omitempty"`
+	MetronomeEcho   bool    `json:"metronomeEcho,omitempty"`
 	// Normalize evens out the loudness of tracks, by what their source
 	// measured of each.
 	Normalize bool `json:"normalize"`
@@ -76,6 +78,7 @@ type settings struct {
 	Dolby             bool              `json:"dolby"`
 	DolbyEffect       dolbySelection    `json:"dolbyEffect"`
 	Automix           bool              `json:"automix,omitempty"`
+	AutomixPitchShift bool              `json:"automixPitchShift,omitempty"`
 	DemucsMode        player.DemucsMode `json:"demucsMode,omitempty"`
 	DemucsClarity     bool              `json:"demucsClarity,omitempty"`
 	DemucsMix         player.DemucsMix  `json:"demucsMix,omitzero"`
@@ -105,7 +108,7 @@ func defaultSettings() settings {
 	dolby.profile.InputTarget = -24
 	return settings{
 		Language: i18n.System, NotchActivity: true, Quality: "high", Appearance: "system", Volume: 0.8,
-		MetronomeVolume: 1, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048,
+		MetronomeVolume: 1, MetronomeSound: "synth", Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048,
 		Dolby: true, DolbyEffect: dolbySelection{Preset: dolby.id, Custom: dolby.profile},
 		DemucsPositioning: true,
 	}
@@ -132,6 +135,9 @@ func readSettings(path string) settings {
 			json.Unmarshal(b, &s)
 		}
 		s.path = path
+	}
+	if s.MetronomeSound == "" {
+		s.MetronomeSound = "synth"
 	}
 	return s
 }

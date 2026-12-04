@@ -99,10 +99,25 @@ func startDemucs(ctx context.Context, worker string, mode DemucsMode, rate int) 
 		return nil, fmt.Errorf("worker failed to initialize (%s): %w", mode, err)
 	}
 	line = strings.TrimSpace(line)
-	rhythm := line == "READY mix-v3 "+string(mode)
-	if !rhythm && line != "READY mix-v2 "+string(mode) {
+	var rhythm, structure, chord bool
+	switch line {
+	case "READY mix-v4 " + string(mode):
+		rhythm, structure, chord = true, true, true
+	case "READY mix-v3 " + string(mode):
+		rhythm = true
+	case "READY mix-v2 " + string(mode):
+	default:
 		closeWorker()
 		return nil, fmt.Errorf("incompatible Demucs worker response: %q", strings.TrimSpace(line))
 	}
-	return &demucsWorker{device: mode, rhythm: rhythm, input: input, output: reader, Close: closeWorker, abort: abort}, nil
+	return &demucsWorker{
+		device:    mode,
+		rhythm:    rhythm,
+		structure: structure,
+		chord:     chord,
+		input:     input,
+		output:    reader,
+		Close:     closeWorker,
+		abort:     abort,
+	}, nil
 }

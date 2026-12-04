@@ -38,8 +38,10 @@ type DemucsMix struct {
 }
 
 const (
-	DemucsMinGain      = -12
+	DemucsMuteGain     = -25
+	DemucsMinGain      = -24
 	DemucsMaxGain      = 6
+	demucsBedGain      = 0.94
 	demucsFrameSamples = atmosPCMChannels + 8
 )
 
@@ -55,12 +57,14 @@ const (
 type demucsGains [demucsStemCount]float32
 
 type demucsWorker struct {
-	device DemucsMode
-	rhythm bool
-	input  io.Writer
-	output io.Reader
-	Close  func()
-	abort  func()
+	device    DemucsMode
+	rhythm    bool
+	structure bool
+	chord     bool
+	input     io.Writer
+	output    io.Reader
+	Close     func()
+	abort     func()
 }
 
 func (w *demucsWorker) render(rate int, stereo []float32) ([]float32, error) {
@@ -115,6 +119,9 @@ type demucsStream struct {
 	wantedMix   atomic.Pointer[demucsGains]
 	positioning atomic.Bool
 	rhythm      atomic.Pointer[beatTimeline]
+	bpmCurve    atomic.Pointer[bpmCurve]
+	fullBeats   atomic.Pointer[[]beatEvent]
+	trackMap    atomic.Pointer[trackAnalysisMap]
 	automix     atomic.Pointer[automixStemEnvelope]
 	automixLoop atomic.Pointer[automixLoopAudio]
 
@@ -134,11 +141,113 @@ func newDemucsStream(base stream, engine *demucsEngine, duration int64) *demucsS
 	s.request.Store(&demucsRequest{})
 	engine.retain()
 	go s.analyzeRhythm(ctx, duration)
+	engine.retain()
+	go s.analyzeBPMCurve(ctx, duration)
 	go s.produce(ctx, duration)
 	return s
 }
 
+// BPMPoint is one local tempo estimate in the track.
+type BPMPoint struct {
+	At  time.Duration
+	BPM int
+}
+
+type bpmCurve struct{ points []BPMPoint }
+
+type trackAnalysisMap struct {
+	sections  []TrackSection
+	chords    []TrackChord
+	structure *structureAnalysis
+}
+
+// TrackSections returns the functional structural sections detected for the active track.
+func (p *Player) TrackSections() []TrackSection {
+	s, ok := p.stream.(*demucsStream)
+	if !ok {
+		return nil
+	}
+	m := s.trackMap.Load()
+	if m == nil || len(m.sections) == 0 {
+		return nil
+	}
+	return m.sections
+}
+
+// TrackChords returns the merged chord timeline detected for the active track.
+func (p *Player) TrackChords() []TrackChord {
+	s, ok := p.stream.(*demucsStream)
+	if !ok {
+		return nil
+	}
+	m := s.trackMap.Load()
+	if m == nil || len(m.chords) == 0 {
+		return nil
+	}
+	return m.chords
+}
+
+// TrackSectionAt returns the structural section containing at, if analyzed.
+func (p *Player) TrackSectionAt(at time.Duration) (TrackSection, bool) {
+	sections := p.TrackSections()
+	if len(sections) == 0 {
+		return TrackSection{}, false
+	}
+	lo, hi := 0, len(sections)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if sections[mid].End <= at {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(sections) && at >= sections[lo].Start && at < sections[lo].End {
+		return sections[lo], true
+	}
+	return TrackSection{}, false
+}
+
+// TrackChordAt returns the active chord at timestamp at, if analyzed.
+func (p *Player) TrackChordAt(at time.Duration) (TrackChord, bool) {
+	chords := p.TrackChords()
+	if len(chords) == 0 {
+		return TrackChord{}, false
+	}
+	lo, hi := 0, len(chords)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if chords[mid].End <= at {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(chords) && at >= chords[lo].Start && at < chords[lo].End {
+		return chords[lo], true
+	}
+	return TrackChord{}, false
+}
+
+// BPMCurve returns the estimates collected for the whole track so far.
+func (p *Player) BPMCurve() []BPMPoint {
+	s, ok := p.stream.(*demucsStream)
+	if !ok {
+		return nil
+	}
+	curve := s.bpmCurve.Load()
+	if curve == nil {
+		return nil
+	}
+	return append([]BPMPoint(nil), curve.points...)
+}
+
 func (s *demucsStream) surroundChannels() int { return atmosPCMChannels }
+
+// ApplyDemucsMix updates stem gains and placement on the active Demucs stream immediately.
+func (p *Player) ApplyDemucsMix() {
+	p.applyDemucsMix()
+}
 
 func (p *Player) applyDemucsMix() {
 	s, ok := p.stream.(*demucsStream)
@@ -158,6 +267,9 @@ func (p *Player) demucsGains() demucsGains {
 	}
 	mix := p.DemucsMix()
 	offset := func(db float64) float32 {
+		if db <= DemucsMuteGain {
+			return -1
+		}
 		return float32(math.Pow(10, min(DemucsMaxGain, max(DemucsMinGain, db))/20) - 1)
 	}
 	return demucsGains{
@@ -169,10 +281,7 @@ func (p *Player) demucsGains() demucsGains {
 }
 
 func (s *demucsStream) Read(stereo []float32) (int, error) {
-	n, err := s.stream.Read(stereo)
-	position := s.position.Add(int64(n/2)) - int64(n/2)
-	s.applyAutomixLoop(stereo[:n], nil, nil, position)
-	return n, err
+	return s.readSurround(stereo, nil, nil)
 }
 
 func (s *demucsStream) applyAutomixLoop(stereo, bed, weights []float32, position int64) {
@@ -200,6 +309,8 @@ func (s *demucsStream) readSurround(stereo, bed, weights []float32) (int, error)
 		}
 	}
 	var used *demucsStats
+	hasBed := len(bed) != 0
+	hasWeights := len(weights) != 0
 	envelope := s.automix.Load()
 	for first := 0; first < frames; {
 		at := position + int64(first)
@@ -239,14 +350,19 @@ func (s *demucsStream) readSurround(stereo, bed, weights []float32) (int, error)
 				}
 			}
 		}
-		applyPlacement := wet && (s.placementFrames != 0 || s.placement != (demucsPlacement{}))
+		applyPlacement := hasBed && wet && (s.placementFrames != 0 || s.placement != (demucsPlacement{}))
 		for i := first; i < last; i++ {
-			dst := bed[i*atmosPCMChannels : (i+1)*atmosPCMChannels]
-			clear(dst)
-			dst[0], dst[1] = stereo[i*2], stereo[i*2+1]
+			var dst []float32
+			if hasBed {
+				dst = bed[i*atmosPCMChannels : (i+1)*atmosPCMChannels]
+				clear(dst)
+				dst[0], dst[1] = stereo[i*2], stereo[i*2+1]
+			}
 			if !wet {
 				s.mix = 0
-				weights[i] = 0
+				if hasWeights {
+					weights[i] = 0
+				}
 				continue
 			}
 			s.mix = min(1, s.mix+delta)
@@ -259,7 +375,9 @@ func (s *demucsStream) readSurround(stereo, bed, weights []float32) (int, error)
 				used = s.current.stats
 			}
 			src := s.current.bed[(frame-s.current.start)*demucsFrameSamples:]
-			weights[i] = weight
+			if hasWeights {
+				weights[i] = weight
+			}
 			if s.gainFrames > 0 {
 				s.gainFrames--
 				if s.gainFrames > 0 {
@@ -271,7 +389,9 @@ func (s *demucsStream) readSurround(stereo, bed, weights []float32) (int, error)
 				}
 			}
 			gains := envelope.gains(frame, s.gains)
-			mixDemucsFrame(dst, src, weight, gains)
+			if hasBed {
+				mixDemucsFrame(dst, src, weight, gains)
+			}
 			if gains != (demucsGains{}) {
 				mixDemucsStereo(stereo[i*2:i*2+2], src, weight, gains)
 			}
@@ -324,10 +444,12 @@ func mixDemucsFrame(dst, src []float32, wet float32, gains demucsGains) {
 
 func mixDemucsStereo(dst, src []float32, wet float32, gains demucsGains) {
 	other := gains[demucsOther]
+	const stemScale = float32(1 / demucsBedGain)
 	for ch := range 2 {
+		// Worker packets scale every channel by demucsBedGain, whereas dst is the original stereo.
 		// Keep the separation residual with Other and leave unity gains sample-identical.
-		delta := other*dst[ch] + (gains[demucsVocals]-other)*src[10+ch] +
-			(gains[demucsDrums]-other)*src[12+ch] + (gains[demucsBass]-other)*src[14+ch]
+		delta := other*dst[ch] + stemScale*((gains[demucsVocals]-other)*src[10+ch]+
+			(gains[demucsDrums]-other)*src[12+ch]+(gains[demucsBass]-other)*src[14+ch])
 		dst[ch] += wet * delta
 	}
 }
@@ -361,7 +483,9 @@ func (s *demucsStream) SetPosition(frame int64) error {
 }
 
 func (s *demucsStream) Close() error {
-	s.cancel()
+	if s.cancel != nil {
+		s.cancel()
+	}
 	return s.stream.Close()
 }
 

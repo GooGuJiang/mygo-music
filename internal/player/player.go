@@ -45,6 +45,8 @@ type Player struct {
 	Dolby func() DolbyProfile
 	// Automix enables automatic crossfades between queued tracks.
 	Automix func() bool
+	// AutomixPitchShift allows ±1 semitone instrumental pitch nudging during AutoMix.
+	AutomixPitchShift func() bool
 	// Demucs selects the AI spatial upmix device for ordinary tracks.
 	Demucs func() DemucsMode
 	// DemucsClarity enables high-frequency compensation on the rendered Demucs bed.
@@ -83,6 +85,8 @@ type Player struct {
 	nextRhythm        *nextRhythm
 	metronome         bool
 	metronomeVolume   float64
+	metronomeSound    string
+	metronomeEcho     bool
 	stream            stream
 	watch             *watched // stream, as out plays it
 	dolby             DolbyProcessing
@@ -129,7 +133,7 @@ type Player struct {
 }
 
 func New(post func(func())) *Player {
-	p := &Player{post: post, at: -1, volume: 0.8, gain: 1, metronomeVolume: 1}
+	p := &Player{post: post, at: -1, volume: 0.8, gain: 1, metronomeVolume: 1, metronomeSound: "synth"}
 	p.after = func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
 	p.now = time.Now
 	// Music, mixed far enough ahead to play on while macOS keeps the app
@@ -433,6 +437,7 @@ func (p *Player) DemucsStatus() DemucsStatus {
 
 // ApplyDolby queues a profile switch on the decoder goroutine.
 func (p *Player) ApplyDolby() {
+	p.applyDemucsMix()
 	if p.watch == nil || p.Dolby == nil {
 		return
 	}
@@ -441,7 +446,6 @@ func (p *Player) ApplyDolby() {
 		return
 	}
 	d.clarityOn.Store(p.DemucsClarity != nil && p.DemucsClarity())
-	p.applyDemucsMix()
 	profile := p.Dolby()
 	if *d.requested.Load() == profile {
 		return

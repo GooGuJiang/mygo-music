@@ -17,11 +17,23 @@ func automixDownbeats(t *beatTimeline) []int {
 
 // matchBars ranks complete downbeat-to-downbeat overlaps, retaining pyCrossfade's measured stretch for each matched group.
 func matchBars(out, in *beatTimeline, end, position time.Duration) automixPlan {
-	if out == nil || in == nil || out.end+100*time.Millisecond < end {
+	return matchBarsWithOptions(out, in, end, position, false)
+}
+
+func matchBarsWithOptions(out, in *beatTimeline, end, position time.Duration, allowPitchShift bool) automixPlan {
+	if out == nil || in == nil {
+		return automixPlan{}
+	}
+	effectiveEnd := effectiveOutroEnd(out, end)
+	if out.end+100*time.Millisecond < effectiveEnd {
 		return automixPlan{}
 	}
 	from, to := automixDownbeats(out), automixDownbeats(in)
 	outPhrases, inPhrases := out.phraseScores(from), in.phraseScores(to)
+	maxCue := 6 * time.Second
+	if in.structure != nil && in.structure.introEnd > 2*time.Second {
+		maxCue = min(18*time.Second, in.structure.introEnd+6*time.Second)
+	}
 	best, bestScore := automixPlan{}, math.Inf(-1)
 	for _, meter := range [...][2]int{{1, 1}, {1, 2}, {2, 1}} {
 		a, b := meter[0], meter[1]
@@ -33,23 +45,47 @@ func matchBars(out, in *beatTimeline, end, position time.Duration) automixPlan {
 					break
 				}
 				outEnd := out.events[from[i+a*count]].at
-				tail := end - outEnd
-				if tail < 0 || tail > 6*time.Second {
+				tail := effectiveEnd - outEnd
+				if tail < -1500*time.Millisecond || tail > 6*time.Second || outEnd > end {
 					continue
 				}
 				outKey := out.keyBetween(target, outEnd)
 				for j := 0; j+b*count < len(to); j++ {
 					cue := in.events[to[j]].at
-					if cue > 6*time.Second {
+					if cue > maxCue {
 						break
 					}
+					if in.structure != nil {
+						if cls, prob := in.structure.sectionAt(cue); cls == sectionSilence && prob > 0.65 {
+							continue
+						}
+					}
 					inEnd := in.events[to[j+b*count]].at
-					key := harmonicMatch(outKey, in.keyBetween(cue, inEnd))
+					inKey := in.keyBetween(cue, inEnd)
+					key := harmonicMatch(outKey, inKey)
+					pitchNudge := 0
+					if allowPitchShift && key < 0 {
+						if nudge := harmonicPitchNudge(outKey, inKey); nudge != 0 {
+							// Never pitch-shift exposed outgoing vocals; only nudge clean instrumental outros.
+							maxOutVocal := 0.0
+							hasKnownStems := false
+							for at := target; at < outEnd; at += automixFeatureStep {
+								if st := out.stemAt(at); st.known {
+									hasKnownStems = true
+									maxOutVocal = max(maxOutVocal, st.vocal)
+								}
+							}
+							if hasKnownStems && maxOutVocal < 0.28 {
+								pitchNudge = nudge
+								key = 1 // Nudged by ±1 semitone into harmonic compatibility.
+							}
+						}
+					}
 					longKeyClash := key < 0 && count*max(a, b) > 2
 					if longKeyClash && (len(out.stems) == 0 || len(in.stems) == 0) {
 						continue
 					}
-					plan := automixPlan{cue: cue, target: target, overlap: inEnd - cue, inBars: b * count}
+					plan := automixPlan{mode: AutomixModeBeatmatch, cue: cue, target: target, overlap: inEnd - cue, inBars: b * count, pitchSemitones: pitchNudge}
 					var rhythm float64
 					for k := range count {
 						old := out.events[from[i+a*k] : from[i+a*(k+1)]+1]
@@ -75,8 +111,11 @@ func matchBars(out, in *beatTimeline, end, position time.Duration) automixPlan {
 					speed := plan.bars[0].speed
 					// The smoothstep reaches its fastest change at the midpoint. Reserve that headroom before loading the next track.
 					span := time.Duration(1.5 * math.Abs(math.Log(speed)) * max(1, speed) / automixMaxTempoSlope * float64(time.Second))
+					if pitchNudge != 0 {
+						span = max(span, 900*time.Millisecond)
+					}
 					plan.rampStart = target - automixRampLead - span
-					if speed == 1 {
+					if speed == 1 && pitchNudge == 0 {
 						plan.rampStart = target - automixLead
 					}
 					earliest := position + automixAhead + 80*time.Millisecond
@@ -84,13 +123,24 @@ func matchBars(out, in *beatTimeline, end, position time.Duration) automixPlan {
 						continue
 					}
 					phrase := .55*(outPhrases[i]+inPhrases[j]) + 1.2*(outPhrases[i+a*count]+inPhrases[j+b*count])
-					score := .10*float64(count) + .45*float64(key) + phrase + rhythm/float64(count) - .055*(cue+tail).Seconds()
+					// Reward LinkSeg structural phrase alignment (e.g., exiting at chorus->outro, entering at intro/verse).
+					if out.structure != nil {
+						phrase += .55*out.structure.boundaryScore(target) + .75*out.structure.boundaryScore(outEnd)
+					}
+					if in.structure != nil {
+						phrase += .55*in.structure.boundaryScore(cue) + .75*in.structure.boundaryScore(inEnd)
+					}
+					score := .10*float64(count) + .45*float64(key) + phrase + rhythm/float64(count) - .055*(cue+tail.Abs()).Seconds()
+					if pitchNudge != 0 {
+						score -= 0.12 // Slight preference for naturally matched keys over ±1 semitone nudge.
+					}
 					stemCost, blendable := automixStemClash(out, in, &plan, key)
 					if longKeyClash && !blendable {
 						continue
 					}
 					score -= stemCost
 					if score > bestScore {
+						plan.score = score
 						best, bestScore = plan, score
 					}
 				}
@@ -197,6 +247,9 @@ func automixStemClash(out, in *beatTimeline, plan *automixPlan, key int) (cost f
 		progress := float64(at) / float64(plan.overlap)
 		a, b := out.stemAt(src), in.stemAt(plan.cue+at)
 		if a.known && b.known {
+			if plan.pitchSemitones != 0 {
+				a.chroma = rotateChroma(a.chroma, plan.pitchSemitones)
+			}
 			bass := stemOverlap(a, b, demucsBass)
 			other := stemOverlap(a, b, demucsOther)
 			vocal := min(a.vocal, b.vocal)

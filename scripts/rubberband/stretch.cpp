@@ -38,6 +38,12 @@ extern "C" __declspec(dllexport) void mygo_stretch_close(Stretch *s) {
     delete s;
 }
 
+extern "C" __declspec(dllexport) void mygo_stretch_set_pitch(Stretch *s, double scale) {
+    if (s && scale > 0.5 && scale < 2.0) {
+        s->engine.setPitchScale(scale);
+    }
+}
+
 extern "C" __declspec(dllexport) void mygo_stretch_push(Stretch *s, const float *pcm, int frames, double ratio, int final) {
     for (int i = 0; i < frames; ++i) {
         s->left[i] = pcm[2 * i];

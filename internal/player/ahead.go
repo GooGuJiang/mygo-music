@@ -61,6 +61,14 @@ func (p *Player) prepareNextRhythm(out *demucsStream, quality string, end time.D
 		return
 	}
 	engine, duration := out.engine, p.track.Duration
+	var outFullBeats []beatEvent
+	if cached := out.fullBeats.Load(); cached != nil {
+		outFullBeats = *cached
+	}
+	var cachedOutStruct *structureAnalysis
+	if m := out.trackMap.Load(); m != nil {
+		cachedOutStruct = m.structure
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &nextRhythm{source: t.Source, id: t.ID, quality: quality, cancel: cancel}
 	p.nextRhythm = n
@@ -79,7 +87,7 @@ func (p *Player) prepareNextRhythm(out *demucsStream, quality string, end time.D
 			return
 		}
 		defer old.Close()
-		analyzeAutomixPair(ctx, engine, old, in, end, n.pair.Store)
+		analyzeAutomixPairWithCache(ctx, engine, old, in, end, outFullBeats, cachedOutStruct, n.pair.Store)
 	}()
 }
 
@@ -137,26 +145,62 @@ func (p *Player) scheduleAutomix(out *audio.Player) {
 				if p.automixPrep == nil && p.nextRhythm != nil && !missedCue {
 					if pair := p.nextRhythm.pair.Load(); pair != nil {
 						var plan automixPlan
-						if native := pair.native; native != nil && p.watch != nil && p.watch.rhythm == s && native.out.rate == p.watch.SampleRate() &&
-							position+automixLoopDecodeLead < time.Duration(float64(native.out.first)*float64(time.Second)/float64(native.out.rate)) {
-							cut := native.cut
-							plan = automixPlan{bridge: true, target: cut.outBeat - cut.lead, cue: cut.inBeat - cut.lead,
-								overlap: cut.lead + cut.tail, pivot: cut.lead, native: native}
+						allowPitch := p.AutomixPitchShift != nil && p.AutomixPitchShift()
+						if pair.beatless {
+							// Mode 5: Beatless / rubato / classical / acoustic harmonic crossfade.
+							plan = planAutomixBeatless(pair.out, pair.in, out.Duration(), position)
 						} else {
-							plan = matchBars(pair.out, pair.in, out.Duration(), position)
+							// Mode 1: Phrase-aligned beatmatch stem mix (with optional ±1 semitone pitch nudge).
+							plan = matchBarsWithOptions(pair.out, pair.in, out.Duration(), position, allowPitch)
 							if plan.changesTempo() {
 								if p.watch != nil && loadRubberBand() != nil && plan.rampStart-automixTempoPreroll > position+automixLoopDecodeLead {
 									plan.tempo = newAutomixTempo(&plan, p.watch.SampleRate())
+								} else if plan.pitchSemitones != 0 {
+									// Retry without pitch nudge if Rubber Band isn't available or ramp window is tight.
+									plan = matchBarsWithOptions(pair.out, pair.in, out.Duration(), position, false)
+									if plan.changesTempo() {
+										if p.watch != nil && loadRubberBand() != nil && plan.rampStart-automixTempoPreroll > position+automixLoopDecodeLead {
+											plan.tempo = newAutomixTempo(&plan, p.watch.SampleRate())
+										} else {
+											plan = automixPlan{}
+										}
+									}
 								} else {
 									plan = automixPlan{}
 								}
 							}
+							// Mode 3: Native vocal-finish pickup only overrides beatmatch when beatmatch
+							// failed or only found a 1-bar match while native found a clean natural gap.
+							if native := pair.native; native != nil && p.watch != nil && p.watch.rhythm == s && native.out.rate == p.watch.SampleRate() &&
+								position+automixLoopDecodeLead < time.Duration(float64(native.out.first)*float64(time.Second)/float64(native.out.rate)) {
+								cut := native.cut
+								preferNative := !plan.timed() || (plan.inBars <= 1 && cut.loop.bars == 0 && cut.score > plan.score)
+								if preferNative {
+									plan = automixPlan{mode: AutomixModeNative, bridge: true, target: cut.outBeat - cut.lead, cue: cut.inBeat - cut.lead,
+										overlap: cut.lead + cut.tail, pivot: cut.lead, native: native}
+								}
+							}
 						}
 						if !plan.timed() {
+							// Compare Mode 2 (Anti-Fade-Out Smart Loop) vs Mode 4 (Tempo-Synced DJ Echo-Out).
+							var loopPlan, echoPlan automixPlan
 							if loop := pair.loop; loop != nil && p.watch != nil && p.watch.rhythm == s && loop.rate == p.watch.SampleRate() &&
 								position+automixLoopDecodeLead < loop.cut.end-loop.cut.voice {
-								plan = automixPlan{bridge: true, cue: loop.cut.cue, target: loop.cut.target(), overlap: automixLoopTail, loop: loop}
-							} else {
+								ov := loop.cut.effectiveOverlap()
+								loopPlan = automixPlan{mode: AutomixModeLoop, bridge: true, cue: loop.cut.cue, target: loop.cut.target(),
+									overlap: ov, pivot: ov / 2, loop: loop, score: loop.cut.score}
+							}
+							if echo := pair.echoOut; echo != nil && p.watch != nil && p.watch.rhythm == s && echo.rate == p.watch.SampleRate() &&
+								position+automixLoopDecodeLead < time.Duration(float64(echo.first)*float64(time.Second)/float64(echo.rate)) {
+								echoPlan = automixPlan{mode: AutomixModeEchoOut, bridge: true, cue: pair.echoCut.cue, target: pair.echoCut.pivot,
+									overlap: pair.echoCut.overlap, pivot: pair.echoCut.overlap / 3, loop: echo, score: pair.echoCut.score}
+							}
+							switch {
+							case loopPlan.timed() && (!echoPlan.timed() || loopPlan.score >= echoPlan.score-0.15):
+								plan = loopPlan
+							case echoPlan.timed():
+								plan = echoPlan
+							default:
 								plan = planAutomixBridge(pair.out, pair.in, out.Duration(), position)
 							}
 						}

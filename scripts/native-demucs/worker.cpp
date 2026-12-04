@@ -208,6 +208,12 @@ void warmup(audiocpp_session* session, int rate) {
 }
 
 #include "beat.h"
+#include "structure.h"
+#include "chord.h"
+
+namespace {
+bool valid_analysis_rate(uint32_t rate) { return rate >= 16000 && rate <= 192000; }
+}
 
 int main(int argc, char** argv) try {
     std::string_view device = "cpu";
@@ -262,31 +268,161 @@ int main(int argc, char** argv) try {
 
     const auto start = std::chrono::steady_clock::now();
     warmup(session.get(), rate);
-    if (self_test) {
-        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        std::printf("Demucs ready: %s (2.25 s of PCM in %.3f s)\n", device.data(), seconds);
-        return 0;
-    }
     const bool gpu = device == "cuda";
     const auto beat_dir = gpu ? runtime_dir : runtime_dir.parent_path() / L"rhythm";
     const bool beat_supported = std::filesystem::exists(beat_dir / L"beat_this.onnx") &&
         std::filesystem::exists(beat_dir / L"logmel.onnx") && std::filesystem::exists(beat_dir / L"onnxruntime.dll");
-    std::printf("READY %s %s\n", beat_supported ? "mix-v3" : "mix-v2", device.data());
+    const bool structure_supported = StructureAnalyzer::available(beat_dir);
+    const bool chord_supported = ChordAnalyzer::available(beat_dir);
+    if (self_test) {
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::printf("Demucs ready: %s (2.25 s of PCM in %.3f s)\n", device.data(), seconds);
+        if (structure_supported) {
+            const auto t0 = std::chrono::steady_clock::now();
+            auto sa = StructureAnalyzer::open(beat_dir, gpu);
+            // 12 seconds of synthetic 2-beat-per-second pulse.
+            std::vector<float> mono(22050 * 12);
+            for (size_t i = 0; i < mono.size(); ++i) {
+                const double t = static_cast<double>(i) / 22050.0;
+                const double env = std::exp(-6.0 * std::fmod(t, 0.5));
+                mono[i] = static_cast<float>(0.2 * env * std::sin(2.0 * pi * (t < 6.0 ? 261.63 : 329.63) * t));
+            }
+            std::vector<float> beats;
+            for (int b = 0; b < 24; ++b) beats.push_back(b * 0.5f);
+            const auto sr = sa->analyze(mono, 22050, beats);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (sr.beat_times.size() < 4 || sr.bound.size() + 1 != sr.beat_times.size()) {
+                throw std::runtime_error("LinkSeg self-test failed");
+            }
+            std::printf("LinkSeg-9c ready: %zu beats in %.1f ms (diag affinity=%u)\n",
+                sr.beat_times.size(), ms, static_cast<unsigned>(sr.affinity[0]));
+        }
+        if (chord_supported) {
+            const auto t0 = std::chrono::steady_clock::now();
+            auto ca = ChordAnalyzer::open(beat_dir, gpu);
+            // 4 seconds of rich C-major triad (C3+E3+G3+C4+E4+G4).
+            std::vector<float> mono(22050 * 4);
+            const double freqs[]{130.81, 164.81, 196.00, 261.63, 329.63, 392.00};
+            for (size_t i = 0; i < mono.size(); ++i) {
+                const double t = static_cast<double>(i) / 22050.0;
+                double s = 0.0;
+                for (double f : freqs) s += std::sin(2.0 * pi * f * t);
+                mono[i] = static_cast<float>(0.12 * s);
+            }
+            const auto cf = ca->analyze(mono, 22050);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (cf.empty()) {
+                throw std::runtime_error("ChordNet self-test returned no frames");
+            }
+            const auto& mid = cf[cf.size() / 2];
+            std::printf("ChordNet ready: %zu frames in %.1f ms (mid chord=%d conf=%.2f)\n",
+                cf.size(), ms, mid.chord_id, mid.confidence);
+        }
+        return 0;
+    }
+    const char* proto = "mix-v2";
+    if (beat_supported) {
+        proto = (structure_supported && chord_supported) ? "mix-v4" : "mix-v3";
+    }
+    std::printf("READY %s %s\n", proto, device.data());
     if (std::fflush(stdout) != 0) {
         throw std::runtime_error("could not write Demucs handshake");
     }
     std::array<uint32_t, 2> header{};
     std::unique_ptr<BeatTracker> tracker;
     bool beat_failed = false;
+    bool structure_failed = false;
+    bool chord_failed = false;
     for (;;) {
         const size_t bytes = std::fread(header.data(), 1, sizeof(header), stdin);
         if (bytes == 0 && std::feof(stdin)) {
             return 0;
         }
-        const bool beat = (header[0] & 0x80000000u) != 0;
-        const auto frames = header[0] & 0x7fffffffu;
-        const auto input_rate = header[1];
-        if (bytes != sizeof(header) || !valid_rate(input_rate) || frames == 0 || frames > (beat ? 24u : 3u) * input_rate) {
+        const uint32_t op = header[0] >> 29;
+        const uint32_t frames = header[0] & 0x1fffffffu;
+        const uint32_t input_rate = header[1];
+        if (bytes != sizeof(header)) {
+            throw std::runtime_error("invalid PCM block header");
+        }
+        if (op == 2u) {
+            // LinkSeg-7c structure analysis: mono PCM + beat times in seconds.
+            if (!valid_analysis_rate(input_rate) || frames == 0 || frames > 20u * 60u * input_rate) {
+                throw std::runtime_error("invalid LinkSeg block header");
+            }
+            uint32_t beat_count = 0;
+            if (std::fread(&beat_count, sizeof(beat_count), 1, stdin) != 1 || beat_count > 8192u) {
+                throw std::runtime_error("invalid LinkSeg beat count");
+            }
+            std::vector<float> beats(beat_count);
+            if (beat_count > 0 && std::fread(beats.data(), sizeof(float), beat_count, stdin) != beat_count) {
+                throw std::runtime_error("incomplete LinkSeg beats");
+            }
+            std::vector<float> mono(frames);
+            if (std::fread(mono.data(), sizeof(float), mono.size(), stdin) != mono.size()) {
+                throw std::runtime_error("incomplete LinkSeg mono PCM");
+            }
+            int32_t count = -1;
+            StructureResult result;
+            if (structure_supported && !structure_failed) {
+                try {
+                    auto sa = StructureAnalyzer::open(beat_dir, gpu);
+                    result = sa->analyze(mono, static_cast<int>(input_rate), beats);
+                    count = static_cast<int32_t>(result.beat_times.size());
+                } catch (const std::exception& error) {
+                    structure_failed = true;
+                    std::fprintf(stderr, "LinkSeg: %s\n", error.what());
+                }
+            }
+            if (std::fwrite(&count, sizeof(count), 1, stdout) != 1) {
+                throw std::runtime_error("could not write LinkSeg count");
+            }
+            if (count > 0) {
+                if (std::fwrite(result.beat_times.data(), sizeof(float), result.beat_times.size(), stdout) != result.beat_times.size() ||
+                    std::fwrite(result.bound.data(), sizeof(float), result.bound.size(), stdout) != result.bound.size() ||
+                    std::fwrite(result.label.data(), sizeof(float), result.label.size(), stdout) != result.label.size() ||
+                    std::fwrite(result.affinity.data(), sizeof(uint8_t), result.affinity.size(), stdout) != result.affinity.size()) {
+                    throw std::runtime_error("could not write LinkSeg payload");
+                }
+            }
+            if (std::fflush(stdout) != 0) {
+                throw std::runtime_error("could not flush LinkSeg result");
+            }
+            continue;
+        }
+        if (op == 3u) {
+            // ChordNet 2E1D harmonic analysis: mono PCM (arithmetic-mean downmix), up to 20 minutes.
+            if (!valid_analysis_rate(input_rate) || frames == 0 || frames > 20u * 60u * input_rate) {
+                throw std::runtime_error("invalid ChordNet block header");
+            }
+            std::vector<float> mono(frames);
+            if (std::fread(mono.data(), sizeof(float), mono.size(), stdin) != mono.size()) {
+                throw std::runtime_error("incomplete ChordNet mono PCM");
+            }
+            int32_t count = -1;
+            std::vector<ChordFrame> result;
+            if (chord_supported && !chord_failed) {
+                try {
+                    auto ca = ChordAnalyzer::open(beat_dir, gpu);
+                    result = ca->analyze(mono, static_cast<int>(input_rate));
+                    count = static_cast<int32_t>(result.size());
+                } catch (const std::exception& error) {
+                    chord_failed = true;
+                    std::fprintf(stderr, "ChordNet: %s\n", error.what());
+                }
+            }
+            if (std::fwrite(&count, sizeof(count), 1, stdout) != 1) {
+                throw std::runtime_error("could not write ChordNet count");
+            }
+            if (count > 0 && std::fwrite(result.data(), sizeof(ChordFrame), result.size(), stdout) != result.size()) {
+                throw std::runtime_error("could not write ChordNet payload");
+            }
+            if (std::fflush(stdout) != 0) {
+                throw std::runtime_error("could not flush ChordNet result");
+            }
+            continue;
+        }
+        const bool beat = (op == 4u);
+        if ((op != 0u && !beat) || !valid_rate(input_rate) || frames == 0 || frames > (beat ? 24u : 3u) * input_rate) {
             throw std::runtime_error("invalid PCM block header");
         }
         std::vector<float> stereo(frames * 2);

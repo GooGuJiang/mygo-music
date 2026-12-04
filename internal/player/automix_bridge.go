@@ -53,7 +53,7 @@ func planAutomixBridge(out, in *beatTimeline, end, position time.Duration) autom
 				score += .18
 			}
 			if score > bestScore {
-				best = automixPlan{bridge: true, target: target, cue: cue, overlap: overlap, pivot: pivot}
+				best = automixPlan{mode: AutomixModeBridge, bridge: true, target: target, cue: cue, overlap: overlap, pivot: pivot}
 				bestScore = score
 			}
 		}

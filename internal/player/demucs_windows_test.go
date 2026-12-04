@@ -181,3 +181,62 @@ func TestNativeDemucsWorker(t *testing.T) {
 		}
 	}
 }
+
+// The rebuilt mix-v4 native worker serves embedded LinkSeg structure and ChordNet harmony over the binary pipe.
+func TestNativeWorkerLinkSegAndChordNet(t *testing.T) {
+	mode := DemucsMode(os.Getenv("MM_DEMUCS_NATIVE"))
+	if mode == DemucsOff {
+		t.Skip("set MM_DEMUCS_NATIVE to cpu or cuda after preparing the Demucs bundle")
+	}
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	path := findDemucs()
+	if path == "" {
+		t.Fatal("Demucs worker or model missing")
+	}
+	w, err := startDemucs(t.Context(), path, mode, codecRate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if !w.structure || !w.chord {
+		t.Fatalf("worker did not advertise mix-v4 structure/chord models: structure=%v chord=%v", w.structure, w.chord)
+	}
+	// Verify LinkSeg over IPC on a 12 s pulsed mono waveform.
+	monoStruct := make([]float32, 22050*12)
+	for i := range monoStruct {
+		sec := float64(i) / 22050.0
+		env := math.Exp(-6.0 * math.Mod(sec, 0.5))
+		freq := 261.63
+		if sec >= 6.0 {
+			freq = 329.63
+		}
+		monoStruct[i] = float32(0.2 * env * math.Sin(2*math.Pi*freq*sec))
+	}
+	var beats []float32
+	for b := range 24 {
+		beats = append(beats, float32(b)*0.5)
+	}
+	st, err := w.analyzeStructure(22050, monoStruct, beats)
+	if err != nil || st == nil || len(st.beatTimes) < 4 || len(st.bound)+1 != len(st.beatTimes) {
+		t.Fatalf("LinkSeg IPC failed: st=%+v err=%v", st, err)
+	}
+	// Verify ChordNet over IPC on a 4 s C-major triad.
+	monoChord := make([]float32, 22050*4)
+	freqs := [...]float64{130.81, 164.81, 196.00, 261.63, 329.63, 392.00}
+	for i := range monoChord {
+		sec := float64(i) / 22050.0
+		var v float64
+		for _, f := range freqs {
+			v += math.Sin(2 * math.Pi * f * sec)
+		}
+		monoChord[i] = float32(0.12 * v)
+	}
+	chords, err := w.analyzeChords(22050, monoChord)
+	if err != nil || len(chords) < 20 {
+		t.Fatalf("ChordNet IPC failed: len=%d err=%v", len(chords), err)
+	}
+	mid := chords[len(chords)/2]
+	if mid.chordID != 1 || mid.confidence < 0.5 {
+		t.Fatalf("ChordNet misclassified C-major triad: id=%d conf=%.2f", mid.chordID, mid.confidence)
+	}
+}

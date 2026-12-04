@@ -372,12 +372,20 @@ func (a *app) nowPlayingBody(c *ui.Context, tr *music.Track, art *artwork, accen
 					a.songMenu(c.Key("more"), tr, 22, white.Alpha(0.7)).Margin(0, -8, 0, 0)
 				})
 				a.npRise(a.scrubber(c.Key("np-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 16, accent.Mix(white, 0.35)), 2)
+				if len(pl.TrackSections()) > 0 {
+					a.npRise(ui.Box(c).Margin(1, 0, 2, 0), 2).Children(func() {
+						a.sectionBarLabels(c, "np-sec", &a.npScrub.handle, pl.Duration().Seconds(), a.playbackPosition(c), white.Alpha(0.45), accent)
+					})
+				}
 				// As tall with the quality's badge as without it: the badge goes
 				// while the next song loads, and the column would move with it.
-				a.npRise(ui.Row(c).Height(16).AlignItems(ui.Center), 2).Children(func() {
+				a.npRise(ui.Row(c).Height(18).AlignItems(ui.Center), 2).Children(func() {
 					ui.Text(c, clock(pl.Position())).FontSize(11).FontFeatures("tnum").TextColor(white.Alpha(0.5))
 					ui.Spacer(c)
-					qualityBadge(c, pl.Stream())
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						qualityBadge(c, pl.Stream())
+						a.liveSectionChordPill(c, a.playbackPosition(c), true)
+					})
 					ui.Spacer(c)
 					status := "-" + clock(pl.Duration()-pl.Position())
 					if pl.Loading() {
@@ -558,6 +566,11 @@ func (a *app) stageBar(c *ui.Context, tr *music.Track, art *artwork, accent ui.C
 	pl := a.pl
 	ui.Column(c).Padding(0, 48, 28, 48).Gap(10).Children(func() {
 		a.npRise(a.scrubber(c.Key("stage-scrub"), &a.npScrub, white.Alpha(0.18), white.Alpha(0.9), 14, accent.Mix(white, 0.35)), 2)
+		if len(pl.TrackSections()) > 0 {
+			a.npRise(ui.Box(c).Margin(-6, 0, -2, 0), 2).Children(func() {
+				a.sectionBarLabels(c, "stage-sec", &a.npScrub.handle, pl.Duration().Seconds(), a.playbackPosition(c), white.Alpha(0.45), accent)
+			})
+		}
 		ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
 				if bmp := bitmap(art); bmp != nil {
@@ -577,7 +590,8 @@ func (a *app) stageBar(c *ui.Context, tr *music.Track, art *artwork, accent ui.C
 				})
 			})
 			a.npRise(ui.Row(c), 3).Children(func() { a.transport(c, white, white.Alpha(0.45), white, 22) })
-			a.npRise(ui.Row(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.End), 4).Children(func() {
+			a.npRise(ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(10).AlignItems(ui.Center).Justify(ui.End), 4).Children(func() {
+				a.liveSectionChordPill(c, a.playbackPosition(c), true)
 				ui.Text(c, clock(pl.Position())+" / "+clock(pl.Duration())).FontSize(11.5).FontFeatures("tnum").TextColor(white.Alpha(0.5))
 			})
 		})

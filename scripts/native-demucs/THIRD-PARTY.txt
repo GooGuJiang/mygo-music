@@ -15,7 +15,21 @@ exported to ONNX by TunePerfect. See LICENSE.beat-this.
 https://github.com/CPJKU/beat_this
 https://huggingface.co/tuneperfect/beat-this-onnx
 
-ONNX Runtime and NVIDIA cuDNN run the rhythm model on the Demucs CUDA device.
+LinkSeg 9-class music structure model (exported from model_9_classes.pt and
+embedded in mygo-demucs.exe) is licensed under Creative Commons Attribution 4.0
+International (CC-BY 4.0):
+M. Buisson, B. McFee, S. Essid — Using Pairwise Link Prediction and Graph
+Attention Networks for Music Structure Analysis, ISMIR 2024.
+https://github.com/morgan76/LinkSeg
+https://github.com/elicwhite/LinkSeg-web
+https://creativecommons.org/licenses/by/4.0/
+
+ChordMini ChordNet (2E1D) 170-class chord recognition model and CQT plan
+(embedded in mygo-demucs.exe) are licensed under the MIT License.
+https://github.com/ptnghia-j/ChordMini
+https://huggingface.co/musetric/chordmini-onnx
+
+ONNX Runtime and NVIDIA cuDNN run the rhythm, structure, and chord models.
 See LICENSE.onnxruntime, THIRD-PARTY.onnxruntime.txt and LICENSE.cudnn.
 https://onnxruntime.ai/
 https://developer.nvidia.com/cudnn

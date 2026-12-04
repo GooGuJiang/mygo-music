@@ -93,20 +93,148 @@ func TestDemucsMixKeepsStemPlacement(t *testing.T) {
 	}
 }
 
-// The direct mix preserves the original stereo at unity and applies stem gains without using spatial sends.
+// The direct mix preserves the original stereo at unity, cancels worker-scaled stems cleanly when muted, and adjusts each stem independently.
 func TestDemucsStereoMixPreservesChannelsAndResidual(t *testing.T) {
-	original := []float32{0.6, -0.4}
+	vocals := [2]float32{0.2, -0.1}
+	drums := [2]float32{0.1, 0.2}
+	bass := [2]float32{0.1, -0.1}
+	other := [2]float32{0.2, -0.4}
+	original := [2]float32{
+		vocals[0] + drums[0] + bass[0] + other[0],
+		vocals[1] + drums[1] + bass[1] + other[1],
+	}
 	var packet [demucsFrameSamples]float32
 	packet[2], packet[4], packet[8] = 0.9, -0.9, 0.9
-	copy(packet[atmosPCMChannels:], []float32{0.2, -0.1, 0.1, 0.2, 0.1, -0.1})
-	out := [2]float32{original[0], original[1]}
+	for ch := range 2 {
+		packet[10+ch] = demucsBedGain * vocals[ch]
+		packet[12+ch] = demucsBedGain * drums[ch]
+		packet[14+ch] = demucsBedGain * bass[ch]
+	}
+	out := original
 	mixDemucsStereo(out[:], packet[:], 1, demucsGains{})
-	if out != [2]float32{original[0], original[1]} {
+	if out != original {
 		t.Fatalf("unity mix = %v, want %v", out, original)
 	}
+	out = original
 	mixDemucsStereo(out[:], packet[:], 1, demucsGains{demucsVocals: -0.5, demucsOther: -0.25})
 	if math.Abs(float64(out[0]-0.45)) > 1e-6 || math.Abs(float64(out[1]+0.25)) > 1e-6 {
 		t.Fatalf("adjusted mix = %v, want [0.45 -0.25]", out)
+	}
+	// Muting vocals alone must leave zero vocal leak despite the worker's 0.94 bed scaling.
+	out = original
+	mixDemucsStereo(out[:], packet[:], 1, demucsGains{demucsVocals: -1})
+	wantNoVocals := [2]float32{drums[0] + bass[0] + other[0], drums[1] + bass[1] + other[1]}
+	if math.Abs(float64(out[0]-wantNoVocals[0])) > 1e-6 || math.Abs(float64(out[1]-wantNoVocals[1])) > 1e-6 {
+		t.Fatalf("muted vocals = %v, want %v", out, wantNoVocals)
+	}
+	// Soloing vocals (muting drums, bass, and other) restores vocals at unity.
+	out = original
+	mixDemucsStereo(out[:], packet[:], 1, demucsGains{demucsDrums: -1, demucsBass: -1, demucsOther: -1})
+	if math.Abs(float64(out[0]-vocals[0])) > 1e-6 || math.Abs(float64(out[1]-vocals[1])) > 1e-6 {
+		t.Fatalf("solo vocals = %v, want %v", out, vocals)
+	}
+	// Muting all four stems produces exact silence.
+	out = original
+	mixDemucsStereo(out[:], packet[:], 1, demucsGains{-1, -1, -1, -1})
+	if out != [2]float32{0, 0} {
+		t.Fatalf("all stems muted = %v, want [0 0]", out)
+	}
+}
+
+// Stem values at or below DemucsMuteGain map to exact silence (-1 offset), while dB values keep their gain curve.
+func TestDemucsGainsMuteAtMinimum(t *testing.T) {
+	p := &Player{DemucsMix: func() DemucsMix {
+		return DemucsMix{Vocals: DemucsMuteGain, Drums: DemucsMinGain, Bass: 0, Other: DemucsMaxGain}
+	}}
+	g := p.demucsGains()
+	if g[demucsVocals] != -1 {
+		t.Fatalf("muted vocals offset = %g, want -1", g[demucsVocals])
+	}
+	if want := float32(math.Pow(10, DemucsMinGain/20.0) - 1); math.Abs(float64(g[demucsDrums]-want)) > 1e-6 {
+		t.Fatalf("min gain drums offset = %g, want %g", g[demucsDrums], want)
+	}
+	if g[demucsBass] != 0 {
+		t.Fatalf("unity bass offset = %g, want 0", g[demucsBass])
+	}
+	if want := float32(math.Pow(10, DemucsMaxGain/20.0) - 1); math.Abs(float64(g[demucsOther]-want)) > 1e-6 {
+		t.Fatalf("max gain other offset = %g, want %g", g[demucsOther], want)
+	}
+}
+
+// Stem mute and individual gain edits take effect through non-spatial Dolby presets and when Dolby is bypassed.
+func TestDolbyNonSpatialAndBypassApplyDemucsStemMix(t *testing.T) {
+	const fade = 48000 * dolbyFadeMillis / 1000
+	const total = 4 * fade
+	vocals := [2]float32{0.25, -0.15}
+	drums := [2]float32{0.15, 0.20}
+	dry := make([]float32, total*2)
+	payload := make([]float32, total*demucsFrameSamples)
+	for i := range total {
+		dry[2*i] = vocals[0] + drums[0]
+		dry[2*i+1] = vocals[1] + drums[1]
+		off := i * demucsFrameSamples
+		payload[off] = demucsBedGain * dry[2*i]
+		payload[off+1] = demucsBedGain * dry[2*i+1]
+		payload[off+10] = demucsBedGain * vocals[0]
+		payload[off+11] = demucsBedGain * vocals[1]
+		payload[off+12] = demucsBedGain * drums[0]
+		payload[off+13] = demucsBedGain * drums[1]
+	}
+	for _, tc := range []struct {
+		name    string
+		profile DolbyProfile
+		gain    float32
+	}{
+		{"non-spatial Dolby preset", DolbyProfile{IntelligentEQ: 8}, 2},
+		{"Dolby bypass", DolbyProfile{}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &demucsStream{
+				stream:  &dolbyTestStream{samples: dry},
+				cancel:  func() {},
+				results: make(chan demucsBlock, 2),
+				wake:    make(chan struct{}, 1),
+			}
+			req := &demucsRequest{}
+			source.request.Store(req)
+			muted := demucsGains{demucsVocals: -1, demucsDrums: 0.5}
+			source.wantedMix.Store(&muted)
+			source.results <- demucsBlock{request: req, start: 0, bed: payload}
+			s := &dolbyStream{
+				stream: source,
+				openEffect: func(_, channels int, _ DolbyProfile) (dolbyEffect, int) {
+					if channels != 2 {
+						t.Fatalf("expected 2-channel path, got %d", channels)
+					}
+					return &delayedEffect{delay: make([]float32, 4), gain: tc.gain}, 4
+				},
+			}
+			profile := tc.profile
+			s.requested.Store(&profile)
+			defer s.Close()
+			var got []float32
+			var buf [512]float32
+			for {
+				n, err := s.Read(buf[:])
+				got = append(got, buf[:n]...)
+				if err == io.EOF {
+					break
+				}
+				if err != nil || n == 0 {
+					t.Fatalf("Read = %d, %v", n, err)
+				}
+			}
+			if len(got) != len(dry) {
+				t.Fatalf("got %d samples, want %d", len(got), len(dry))
+			}
+			// Past the initial fade-in and before the final fade-out, vocals are muted and drums are at 1.5x.
+			mid := 2 * fade
+			wantL := tc.gain * 1.5 * drums[0]
+			wantR := tc.gain * 1.5 * drums[1]
+			if math.Abs(float64(got[2*mid]-wantL)) > 1e-5 || math.Abs(float64(got[2*mid+1]-wantR)) > 1e-5 {
+				t.Fatalf("mid frame = [%g %g], want [%g %g]", got[2*mid], got[2*mid+1], wantL, wantR)
+			}
+		})
 	}
 }
 

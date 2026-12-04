@@ -16,6 +16,7 @@ type automixNativeCut struct {
 	lead, tail                           time.Duration
 	oldVoiceEnd, newVoiceStart, bassFade time.Duration
 	lowpass                              automixLowpassTail
+	score                                float64
 }
 
 type automixNativeMix struct {
@@ -64,14 +65,19 @@ func planAutomixLowpass(in *beatTimeline, cue, pivot, tail time.Duration, old, c
 func planAutomixNative(out, in *beatTimeline, end time.Duration) automixNativeCut {
 	from, to := automixDownbeats(out), automixDownbeats(in)
 	oldPhrases, newPhrases := out.phraseScores(from), in.phraseScores(to)
+	effectiveEnd := effectiveOutroEnd(out, end)
 	loops := automixLoopCandidates(out, end)
 	var best automixNativeCut
 	bestScore := math.Inf(-1)
+	maxCue := 6 * time.Second
+	if in.structure != nil && in.structure.introEnd > 2*time.Second {
+		maxCue = min(14*time.Second, in.structure.introEnd+6*time.Second)
+	}
 	for j := 0; j+1 < len(to); j++ {
 		index := to[j]
 		bar := in.events[index : to[j+1]+1]
 		cue := bar[0].at
-		if cue > 6*time.Second {
+		if cue > maxCue {
 			break
 		}
 		if index == 0 || !reliableAutomixGrid(bar) {
@@ -95,7 +101,10 @@ func planAutomixNative(out, in *beatTimeline, end time.Duration) automixNativeCu
 				continue
 			}
 			consider := func(loop automixLoopCut, source, pivot, period time.Duration, phrase, cost float64) {
-				if left := end - pivot - tail; left < 100*time.Millisecond || left > automixOverlap {
+				if left := end - pivot - tail; left < 100*time.Millisecond {
+					return
+				}
+				if effectiveEnd-pivot > automixOverlap+4*time.Second || (effectiveEnd == end && end-pivot-tail > automixOverlap) {
 					return
 				}
 				if loop.bars != 0 && loop.end-loop.start < lead {
@@ -110,7 +119,15 @@ func planAutomixNative(out, in *beatTimeline, end time.Duration) automixNativeCu
 				if loop.bars == 0 && (lastVoice > pivot+(voice-cue)-65*time.Millisecond || cost > 0 && lastVoice == 0) {
 					return
 				}
-				key := harmonicMatch(estimateKey(old.chroma), estimateKey(preview.chroma))
+				outKey := out.keyBetween(source-lead, source)
+				if outKey == 0 {
+					outKey = estimateKey(old.chroma)
+				}
+				inKey := in.keyBetween(start, cue)
+				if inKey == 0 {
+					inKey = estimateKey(preview.chroma)
+				}
+				key := harmonicMatch(outKey, inKey)
 				clash := backingClash(old, preview, key)
 				carryClash := backingClash(carry, entry, key)
 				if old.power[demucsOther] > .0006 && (key < 0 && clash > .38 || clash > .65) ||
@@ -125,12 +142,19 @@ func planAutomixNative(out, in *beatTimeline, end time.Duration) automixNativeCu
 				if jump > 2.8 {
 					return
 				}
-				score := .7*newPhrases[j] + .35*phrase + .12*lead.Seconds() - .10*((end-pivot).Seconds()+start.Seconds()) -
+				structBonus := 0.0
+				if out.structure != nil {
+					structBonus += 0.45 * out.structure.boundaryScore(source)
+				}
+				if in.structure != nil {
+					structBonus += 0.45 * in.structure.boundaryScore(cue)
+				}
+				score := .7*newPhrases[j] + .35*phrase + structBonus + .12*lead.Seconds() - .10*((effectiveEnd-pivot).Abs().Seconds()+start.Seconds()) -
 					.60*clash - .36*carryClash - .21*jump - .09*bassJump - cost
 				if score > bestScore {
 					bassFade := time.Duration(float64(180*time.Millisecond) / (1 + entry.power[demucsBass]/(old.power[demucsBass]+.001)))
 					best = automixNativeCut{loop: loop, outBeat: pivot, inBeat: cue, lead: lead, tail: tail,
-						oldVoiceEnd: lastVoice, newVoiceStart: voice, bassFade: max(55*time.Millisecond, bassFade)}
+						oldVoiceEnd: lastVoice, newVoiceStart: voice, bassFade: max(55*time.Millisecond, bassFade), score: score}
 					if lead <= 750*time.Millisecond || !automixLoopCanStretch(period, beat) {
 						best.lowpass = planAutomixLowpass(in, cue, pivot, tail, old, carry)
 					}

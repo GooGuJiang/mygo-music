@@ -30,6 +30,9 @@ var loadRubberBand = sync.OnceValue(func() *rubberBandAPI {
 			}
 			purego.RegisterFunc(binding.fn, addr)
 		}
+		if addr, err := windows.GetProcAddress(module, "mygo_stretch_set_pitch"); err == nil {
+			purego.RegisterFunc(&api.setPitch, addr)
+		}
 		if api.pull != nil {
 			return api
 		}

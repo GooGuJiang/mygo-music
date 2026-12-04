@@ -26,6 +26,8 @@ type watched struct {
 	since      atomic.Int64 // when the call on its way began, in Unix nanoseconds, or 0
 	rhythm     *demucsStream
 	clickGain  atomic.Uint64 // the click's float64 gain, or zero while off
+	clickSound atomic.Pointer[metronomeSample]
+	clickEcho  atomic.Bool
 	automix    atomic.Pointer[automixEQ]
 	tempo      atomic.Pointer[automixTempo]
 	bands      automixBands
@@ -91,7 +93,7 @@ func (w *watched) readPCM(dst []float32) (int, error) {
 	}
 	if w.rhythm != nil && n > 0 {
 		if gain := math.Float64frombits(w.clickGain.Load()); gain > 0 {
-			w.rhythm.rhythm.Load().addClicks(dst[:n], frame, w.SampleRate(), gain)
+			w.rhythm.rhythm.Load().addClicksWithEcho(dst[:n], frame, w.SampleRate(), gain, w.clickSound.Load(), w.clickEcho.Load())
 		}
 	}
 	if n > 0 {

@@ -12,13 +12,19 @@ type automixTempoPoint struct{ source, playback time.Duration }
 const automixTempoPreroll = 150 * time.Millisecond
 
 type automixTempo struct {
-	points  []automixTempoPoint
-	first   int64
-	started atomic.Bool
-	failed  atomic.Bool
+	points         []automixTempoPoint
+	first          int64
+	pitchSemitones int           // optional ±1 semitone instrumental nudge (0 = unity)
+	pitchStart     time.Duration // source time where pitch ramp begins
+	pitchEnd       time.Duration // source time where target pitch is reached
+	started        atomic.Bool
+	failed         atomic.Bool
 }
 
 func (m *automixPlan) changesTempo() bool {
+	if m.pitchSemitones != 0 {
+		return true
+	}
 	for _, bar := range m.bars[:m.count] {
 		if bar.out != bar.in || bar.outSplit != bar.inSplit {
 			return true
@@ -57,6 +63,11 @@ func newAutomixTempo(m *automixPlan, rate int) *automixTempo {
 		playback += bar.in
 		add(source, playback)
 	}
+	if m.pitchSemitones != 0 {
+		warp.pitchSemitones = m.pitchSemitones
+		warp.pitchStart = max(first, m.rampStart)
+		warp.pitchEnd = max(warp.pitchStart+250*time.Millisecond, m.target)
+	}
 	return warp
 }
 
@@ -89,10 +100,11 @@ func (t *automixTempo) mapTime(at time.Duration, toPlayback bool) time.Duration 
 const rubberBandBlock = 512
 
 type rubberBandAPI struct {
-	open  func(uint32) uintptr
-	close func(uintptr)
-	push  func(uintptr, *float32, int32, float64, int32)
-	pull  func(uintptr, *float32, int32) int32
+	open     func(uint32) uintptr
+	close    func(uintptr)
+	push     func(uintptr, *float32, int32, float64, int32)
+	pull     func(uintptr, *float32, int32) int32
+	setPitch func(uintptr, float64)
 }
 
 type automixStretch struct {
@@ -154,6 +166,11 @@ func (s *automixStretch) read(w *watched, dst []float32) (int, error) {
 				s.endErr = io.EOF
 			}
 			final = 1
+		}
+		if s.tempo.pitchSemitones != 0 && s.api.setPitch != nil {
+			p := automixRampProgress(int64(from), int64(s.tempo.pitchStart), int64(s.tempo.pitchEnd))
+			scale := math.Exp2(float64(s.tempo.pitchSemitones) * p / 12.0)
+			s.api.setPitch(s.state, scale)
 		}
 		s.api.push(s.state, &s.input[0], int32(count/2), ratio, final)
 	}

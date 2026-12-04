@@ -153,6 +153,15 @@ jobs:
             if (!$dir) { throw "Missing previous release resources: $resource" }
             Copy-Item -LiteralPath $dir.FullName -Destination $resources.FullName -Recurse
           }
+      - name: Rebuild updated Windows native runtimes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & scripts/native-demucs/build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & resources/windows-amd64/demucs/mygo-demucs.exe --device cpu --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & scripts/rubberband/prepare.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the Windows x64 installer
         run: |
           $ErrorActionPreference = 'Stop'

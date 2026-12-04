@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
 
 	"mygo-music/internal/player"
 )
@@ -18,9 +19,46 @@ type scrubState struct {
 	v float64
 	// held is set while the pointer pressed on the bar is down, wherever
 	// it has gone since: Pressed is false off the bar, which is thin.
-	held   bool
-	active bool // dragged since the last frame, to seek once let go
-	level  barState
+	held      bool
+	active    bool // dragged since the last frame, to seek once let go
+	hoverFrac float64
+	hoverSeen bool
+	handle    ui.Handle
+	level     barState
+}
+
+// playbackMotion smooths the UI clock between audio callbacks. It is shared
+// by the progress bars and BPM cursor so both visuals use one playhead.
+type playbackMotion struct {
+	position time.Duration
+	last     time.Time
+	valid    bool
+}
+
+func (a *app) playbackPosition(c *ui.Context) time.Duration {
+	target := a.pl.Position()
+	now := c.Now()
+	if !a.playbackMotion.valid || !a.pl.Playing() || absDuration(target-a.playbackMotion.position) > 750*time.Millisecond {
+		a.playbackMotion.position, a.playbackMotion.last, a.playbackMotion.valid = target, now, true
+	} else {
+		delta := now.Sub(a.playbackMotion.last)
+		if delta > 0 {
+			alpha := min(1, float64(delta)/float64(55*time.Millisecond))
+			a.playbackMotion.position += time.Duration(float64(target-a.playbackMotion.position) * alpha)
+		}
+		a.playbackMotion.last = now
+	}
+	if a.pl.Playing() {
+		c.After(16 * time.Millisecond)
+	}
+	return a.playbackMotion.position
+}
+
+func absDuration(v time.Duration) time.Duration {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func secs(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
@@ -33,10 +71,11 @@ func secs(s float64) time.Duration { return time.Duration(s * float64(time.Secon
 func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, height float32, smoke ui.Color) ui.Element {
 	pl := a.pl
 	dur := pl.Duration().Seconds()
+	position := a.playbackPosition(c)
 	if !st.active && !st.held {
-		st.v = pl.Position().Seconds()
+		st.v = position.Seconds()
 	}
-	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Height(height).FocusRing(false).Label(T("Progress")).Cursor(ui.CursorPointer)
+	s := ui.SliderBase(c, &st.v, 0, max(dur, 1)).Bind(&st.handle).Height(height).FocusRing(false).Label(T("Progress")).Cursor(ui.CursorPointer)
 	point, estimated, hasPoint := pl.AutomixPoint()
 	if hasPoint {
 		s.Description(automixPointLabel(point, estimated))
@@ -48,6 +87,15 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		switch ev.Kind {
 		case ui.InputPointerDown:
 			st.held = ev.Button == 0
+			if b := st.handle.Bounds(c); b.W > 0 {
+				st.hoverFrac = min(1, max(0, float64(ev.X)/float64(b.W)))
+				st.hoverSeen = true
+			}
+		case ui.InputPointerMove:
+			if b := st.handle.Bounds(c); b.W > 0 {
+				st.hoverFrac = min(1, max(0, float64(ev.X)/float64(b.W)))
+				st.hoverSeen = true
+			}
 		case ui.InputPointerUp:
 			st.held = false
 		}
@@ -82,10 +130,11 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		smoking = 1
 	}
 	smoking = s.AnimateTo("smoke", smoking, ui.Animation{Duration: 600 * time.Millisecond})
+	sections := pl.TrackSections()
 	s.Draw(func(p *ui.Painter, r ui.Rect) {
 		at := st.v
 		if !st.active {
-			at = pl.Position().Seconds()
+			at = position.Seconds()
 		}
 		frac := float32(0)
 		if dur > 0 {
@@ -97,6 +146,9 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 		// What has downloaded, a shade lighter.
 		if got, ok := pl.Downloaded(); ok && float32(got) < 1 {
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * float32(got), H: thick}, track, thick/2)
+		}
+		if len(sections) > 0 && dur > 0 {
+			drawScrubberSections(p, r, y, thick, head, sections, dur, marker, hot, smoking > 0.01)
 		}
 		played := ui.Rect{X: r.X, Y: y, W: max(thick, head-r.X), H: thick}
 		if smoking > 0.01 {
@@ -112,7 +164,7 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 			p.Shadow(ui.Rect{X: head, Y: cy}, 0, 0, 0, glow, 2.5+2.5*bass, smoke.Alpha(0.95*smoking))
 			core := thick * (1 + 0.25*bass)
 			p.Fill(ui.Rect{X: head - core/2, Y: cy - core/2, W: core, H: core}, white.Mix(smoke, 0.15).Alpha(smoking), core/2)
-		} else {
+		} else if len(sections) == 0 {
 			p.Fill(played, fill, thick/2)
 		}
 		if hasPoint && dur > 0 {
@@ -141,6 +193,7 @@ func (a *app) scrubber(c *ui.Context, st *scrubState, track, fill ui.Color, heig
 			p.After(max(16*time.Millisecond, secs(perPixel)))
 		}
 	})
+	a.scrubberPreviewOverlay(c, s, st, dur, hot)
 	return s
 }
 
@@ -272,6 +325,8 @@ func (a *app) applySavedVolumes() {
 	a.volume = a.settings.Volume
 	a.pl.SetVolume(a.volume)
 	a.pl.SetMetronomeVolume(a.settings.MetronomeVolume)
+	a.pl.SetMetronomeSound(a.settings.MetronomeSound)
+	a.pl.SetMetronomeEcho(a.settings.MetronomeEcho)
 }
 
 func (a *app) volumeChanged() {
@@ -486,12 +541,24 @@ func (a *app) playerBar(c *ui.Context) {
 
 		// Controls over the progress.
 		ui.Column(c).Width(middleWidth).Shrink(1).MinWidth(middleMin).Gap(0).AlignItems(ui.Stretch).Children(func() {
-			a.transport(c, p.text, p.muted, p.accent, 18)
+			pos := a.playbackPosition(c)
+			ui.Box(c).Children(func() {
+				a.transport(c, p.text, p.muted, p.accent, 18)
+				// Live section + chord badge pinned cleanly on the right of the transport row.
+				ui.Box(c).Absolute().Right(44).Top(0).Bottom(0).Justify(ui.Center).Children(func() {
+					a.liveSectionChordPill(c, pos, false)
+				})
+			})
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(-4, 0, 0, 0).Children(func() {
-				ui.Text(c, clock(pl.Position())).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint).Width(34).TextAlign(ui.End)
+				ui.Text(c, clock(pos)).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint).Width(34).TextAlign(ui.End)
 				a.scrubber(c.Key("bar-scrub"), &a.barScrub, p.press, p.text.Alpha(0.75), 14, p.accent).Grow(1)
 				ui.Text(c, clock(pl.Duration())).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint).Width(34)
 			})
+			if len(pl.TrackSections()) > 0 {
+				ui.Box(c).Margin(-1, 44, 0, 44).Children(func() {
+					a.sectionBarLabels(c, "bar-sec", &a.barScrub.handle, pl.Duration().Seconds(), pos, p.faint, p.accent)
+				})
+			}
 		})
 
 		// Lyrics and volume.
@@ -521,11 +588,24 @@ func (a *app) playerBar(c *ui.Context) {
 
 func (a *app) rhythmButtons(c *ui.Context) {
 	p := a.pal
+	swing := a.pl.MetronomeSwing()
+	if a.pl.Playing() {
+		c.After(16 * time.Millisecond)
+	}
 	tempo := "— BPM"
 	if bpm := a.pl.BPM(); bpm > 0 {
 		tempo = strconv.Itoa(bpm) + " BPM"
 	}
-	ui.Text(c.Key("bpm"), tempo).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted).Width(58).TextAlign(ui.End)
+	bpm := ui.ButtonBase(c.Key("bpm")).Width(58).FocusRing(false).Label(T("BPM Curve")).Children(func() {
+		ui.Text(c, tempo).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted).Width(58).TextAlign(ui.End)
+	})
+	if bpm.Clicked() {
+		a.bpmCurveOpen = !a.bpmCurveOpen
+	}
+	a.playerHoverPanel(c, bpm, "bpm-curve", T("BPM Curve"), &a.bpmCurveOpen, func() bool {
+		a.bpmCurveDetails(c)
+		return false
+	})
 	mix, mixLabel := p.faint, T("Enable Automix")
 	switch {
 	case a.pl.AutomixActive():
@@ -546,7 +626,7 @@ func (a *app) rhythmButtons(c *ui.Context) {
 	if a.pl.Metronome() {
 		click, clickLabel = p.accent, T("Disable Metronome")
 	}
-	b := iconButton(c.Key("metronome"), iconMetronome, 16, click, clickLabel)
+	b := metronomeButton(c.Key("metronome"), 16, click, clickLabel, float32(swing))
 	if b.Clicked() {
 		a.pl.SetMetronome(!a.pl.Metronome())
 	}
@@ -574,6 +654,97 @@ func (a *app) rhythmButtons(c *ui.Context) {
 	})
 }
 
+func metronomeButton(c *ui.Context, size float32, color ui.Color, label string, swing float32) ui.Element {
+	b := roundButton(c, size, color, label)
+	b.Children(func() {
+		ui.Box(c).Size(size, size).Children(func() {
+			ui.Icon(c, iconMetronome).Absolute().Left(0).Top(0).Size(size, size)
+			ui.Box(c).Absolute().Left(0).Top(0).Size(size, size).Draw(func(painter *ui.Painter, r ui.Rect) {
+				angle := float64(swing) * math.Pi / 180
+				pivotX, pivotY := r.X+r.W*12/24, r.Y+r.H*17/24
+				// The resting arm is vertical. Rotation around the bottom pivot
+				// then produces an actual left/right swing instead of a right-
+				// leaning pointer at zero degrees.
+				armX, armY := float32(0), -r.H*9/24
+				endX := pivotX + float32(float64(armX)*math.Cos(angle)-float64(armY)*math.Sin(angle))
+				endY := pivotY + float32(float64(armX)*math.Sin(angle)+float64(armY)*math.Cos(angle))
+				painter.StrokePath((&ui.Path{}).MoveTo(pivotX, pivotY).LineTo(endX, endY), max(1, size/12), color)
+			})
+		})
+	})
+	return b
+}
+
+func (a *app) bpmCurveDetails(c *ui.Context) {
+	p := a.pal
+	points := a.pl.BPMCurve()
+	ui.Column(c).Width(224).Gap(5).Children(func() {
+		if len(points) == 0 {
+			ui.Text(c, T("Analyzing BPM…")).FontSize(11).TextColor(p.muted)
+			return
+		}
+		lo, hi := points[0].BPM, points[0].BPM
+		for _, point := range points[1:] {
+			lo, hi = min(lo, point.BPM), max(hi, point.BPM)
+		}
+		plotLo, plotHi := lo-5, hi+5
+		duration := a.pl.Duration().Seconds()
+		if duration <= 0 {
+			duration = points[len(points)-1].At.Seconds()
+		}
+		plot := ui.Box(c.Key("bpm-plot")).Height(62).Background(p.press).Radius(7)
+		plot.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind != ui.InputPointerDown || ev.Button != 0 {
+				return false
+			}
+			if at := bpmSeekPosition(ev.X, plot.LayoutBounds().W, a.pl.Duration()); at >= 0 {
+				a.pl.Seek(at)
+				a.playbackMotion.position = at
+				a.playbackMotion.last = c.Now()
+				a.playbackMotion.valid = true
+			}
+			return true
+		})
+		sections := a.pl.TrackSections()
+		plot.Draw(func(painter *ui.Painter, r ui.Rect) {
+			drawBPMSectionBands(painter, r, sections, duration, p.accent)
+			const maxSamples = 128
+			stride := max(1, len(points)/maxSamples)
+			xs := make([]float32, 0, maxSamples)
+			ys := make([]float32, 0, maxSamples)
+			lastX := float32(-1)
+			for i := 0; i < len(points); i += stride {
+				x := float32(min(1, max(0, points[i].At.Seconds()/duration)))
+				if x-lastX < 0.004 {
+					continue
+				}
+				lastX = x
+				xs = append(xs, x)
+				ys = append(ys, float32(points[i].BPM-plotLo)/float32(plotHi-plotLo))
+			}
+			painter.FillPath(chart.Area(r, xs, nil, ys, chart.CurveMonotone), p.accent.Alpha(0.12))
+			painter.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 1.6, p.accent)
+			pos := float32(a.playbackPosition(c).Seconds() / duration)
+			if pos >= 0 && pos <= 1 {
+				path := (&ui.Path{}).MoveTo(chart.X(r, pos), r.Y).LineTo(chart.X(r, pos), r.Y+r.H)
+				painter.StrokePath(path, 1, p.text.Alpha(0.45))
+			}
+		})
+		ui.Row(c).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, Tf("%d–%d BPM", lo, hi)).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
+			ui.Text(c, Tf("%s / %s", clock(a.playbackPosition(c)), clock(a.pl.Duration()))).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint)
+		})
+	})
+}
+
+func bpmSeekPosition(x, width float32, duration time.Duration) time.Duration {
+	if width <= 0 || duration <= 0 {
+		return -1
+	}
+	frac := min(1, max(0, float64(x/width)))
+	return time.Duration(frac * float64(duration))
+}
+
 func (a *app) playerHoverPanel(c *ui.Context, button ui.Element, key, label string, open *bool, body func() bool) {
 	trigger := button.Hovered() || button.FocusVisible()
 	if !trigger && !*open {
@@ -599,6 +770,12 @@ func (a *app) automixDetails(c *ui.Context) {
 	info := a.pl.AutomixInfo()
 	status := T("Waiting for the next ready track")
 	switch {
+	case info.Active && info.Mode == player.AutomixModeLoop:
+		status = T("Smart loop transition")
+	case info.Active && info.Mode == player.AutomixModeEchoOut:
+		status = T("Echo-out transition")
+	case info.Active && info.Mode == player.AutomixModeHarmonic:
+		status = T("Harmonic crossfade")
 	case info.Active && info.Bars > 0:
 		status = T("Beat-matched crossfade")
 	case info.Active && info.Bridge:
@@ -607,6 +784,12 @@ func (a *app) automixDetails(c *ui.Context) {
 		status = T("Standard crossfade")
 	case !a.settings.Automix:
 		status = T("Automix is off")
+	case info.Queued && info.Mode == player.AutomixModeLoop:
+		status = T("Preparing smart loop")
+	case info.Queued && info.Mode == player.AutomixModeEchoOut:
+		status = T("Preparing echo-out")
+	case info.Queued && info.Mode == player.AutomixModeHarmonic:
+		status = T("Preparing harmonic crossfade")
 	case info.Queued && info.Bars > 0:
 		status = T("Preparing beat match")
 	case info.Queued && info.Bridge:
@@ -640,6 +823,9 @@ func (a *app) automixDetails(c *ui.Context) {
 		}
 		if info.Bars > 0 {
 			ui.Textf(c, "%.1f → %.1f BPM", info.FromBPM, info.ToBPM).FontFeatures("tnum").FontSize(11).TextColor(p.muted)
+			if info.PitchShift != 0 {
+				ui.Text(c, Tf("Backing pitch nudge %+d st", info.PitchShift)).FontSize(11).TextColor(p.muted)
+			}
 			ui.Text(c, Tf("Crossfade %.1f s · %d beats", info.Overlap.Seconds(), info.Beats)).FontSize(11).TextColor(p.muted)
 			ui.Text(c, Tf("Next track cue %s", clock(info.Cue))).FontSize(11).TextColor(p.muted)
 		} else if info.Queued {

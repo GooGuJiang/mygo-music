@@ -9,19 +9,25 @@ import (
 )
 
 type demucsJob struct {
-	ctx      context.Context
-	rate     int
-	stereo   []float32
-	beats    bool
-	analysis bool
-	result   chan demucsRender
+	ctx       context.Context
+	rate      int
+	stereo    []float32
+	mono      []float32
+	beatTimes []float32
+	beats     bool
+	structure bool
+	chord     bool
+	analysis  bool
+	result    chan demucsRender
 }
 
 type demucsRender struct {
-	bed   []float32
-	err   error
-	stats *demucsStats
-	beats []int32
+	bed          []float32
+	err          error
+	stats        *demucsStats
+	beats        []int32
+	structureRes *structureAnalysis
+	chordRes     []chordFrame
 }
 
 type demucsStats struct {
@@ -113,6 +119,8 @@ type demucsEngine struct {
 	device       atomic.Pointer[DemucsMode]
 	failed       atomic.Bool
 	rhythm       atomic.Bool
+	structure    atomic.Bool
+	chord        atomic.Bool
 }
 
 func newDemucsEngine(ctx context.Context, mode DemucsMode, start func(context.Context, DemucsMode) (*demucsWorker, error), changed func()) *demucsEngine {
@@ -147,7 +155,7 @@ func (e *demucsEngine) request(job demucsJob) demucsRender {
 	job.result = make(chan demucsRender, 1)
 	ctx := job.ctx
 	jobs := e.jobs
-	if job.beats || job.analysis {
+	if job.beats || job.structure || job.chord || job.analysis {
 		jobs = e.analysisJobs
 	}
 	select {
@@ -195,6 +203,8 @@ func (e *demucsEngine) run(ctx context.Context, start func(context.Context, Demu
 		worker, err = start(ctx, mode)
 		if err == nil {
 			e.rhythm.Store(worker.rhythm)
+			e.structure.Store(worker.structure)
+			e.chord.Store(worker.chord)
 			e.device.Store(&worker.device)
 			e.changed()
 		}
@@ -242,6 +252,44 @@ func (e *demucsEngine) run(ctx context.Context, start func(context.Context, Demu
 			}
 			worker.rhythm = false
 			e.rhythm.Store(false)
+			continue
+		}
+		if job.structure {
+			res, err := worker.analyzeStructure(job.rate, job.mono, job.beatTimes)
+			job.result <- demucsRender{structureRes: res, err: err}
+			if err == nil {
+				continue
+			}
+			e.structure.Store(false)
+			if errors.Is(err, errStructureUnavailable) {
+				continue
+			}
+			worker.Close()
+			if err := open(worker.device); err != nil {
+				fail(err)
+				return
+			}
+			worker.structure = false
+			e.structure.Store(false)
+			continue
+		}
+		if job.chord {
+			res, err := worker.analyzeChords(job.rate, job.mono)
+			job.result <- demucsRender{chordRes: res, err: err}
+			if err == nil {
+				continue
+			}
+			e.chord.Store(false)
+			if errors.Is(err, errChordUnavailable) {
+				continue
+			}
+			worker.Close()
+			if err := open(worker.device); err != nil {
+				fail(err)
+				return
+			}
+			worker.chord = false
+			e.chord.Store(false)
 			continue
 		}
 		result := job.renderOn(worker)

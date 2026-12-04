@@ -173,3 +173,52 @@ func TestAutomixRubberBandScheduler(t *testing.T) {
 		t.Fatal("disabling AutoMix left the tempo change armed")
 	}
 }
+
+// Optional ±1 semitone pitch nudging shifts a pure tone by one semitone through Rubber Band without changing tempo.
+func TestAutomixRubberBandPitchNudge(t *testing.T) {
+	requireRubberBand(t)
+	api := loadRubberBand()
+	if api.setPitch == nil {
+		t.Fatal("mygo_stretch_set_pitch export missing from mygo-rubberband.dll")
+	}
+	const rate = 48000
+	plan := &automixPlan{
+		rampStart:      500 * time.Millisecond,
+		target:         2 * time.Second,
+		count:          1,
+		pitchSemitones: 1,
+		bars:           [automixBars]automixBar{{out: 2 * time.Second, in: 2 * time.Second, speed: 1}},
+	}
+	tempo := newAutomixTempo(plan, rate)
+	input := &automixTestPCM{samples: make([]float32, 2*5*rate)}
+	for f := range len(input.samples) / 2 {
+		v := 0.2 * float32(math.Sin(2*math.Pi*440*float64(f)/rate))
+		input.samples[2*f], input.samples[2*f+1] = v, v
+	}
+	watch := &watched{stream: input, now: time.Now}
+	watch.tempo.Store(tempo)
+	t.Cleanup(func() { watch.Close() })
+	var output []float32
+	var block [4096]float32
+	for {
+		n, err := watch.Read(block[:])
+		output = append(output, block[:n]...)
+		if err == io.EOF {
+			break
+		}
+		if err != nil || n == 0 {
+			t.Fatalf("pitch-shifted read failed: %d, %v", n, err)
+		}
+	}
+	// Measure frequency over [2.5s, 3.5s) where +1 semitone ramp has settled (~466.16 Hz).
+	start := int(2.5 * rate)
+	var crossings int
+	for i := start + 1; i < start+rate; i++ {
+		if output[2*i] >= 0 && output[2*i-2] < 0 {
+			crossings++
+		}
+	}
+	if crossings < 462 || crossings > 470 {
+		t.Fatalf("+1 semitone pitch nudge yielded %d Hz, want ~466 Hz", crossings)
+	}
+}

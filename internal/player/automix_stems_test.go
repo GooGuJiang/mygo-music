@@ -57,9 +57,9 @@ func TestAutomixStemEnvelopeChangesStereoPCM(t *testing.T) {
 	request := &demucsRequest{}
 	packets := make([]float32, frames*2*demucsFrameSamples)
 	for i := 0; i < len(packets); i += demucsFrameSamples {
-		packets[i+10], packets[i+11] = .2, .2
-		packets[i+12], packets[i+13] = .13, .13
-		packets[i+14], packets[i+15] = .1, .1
+		packets[i+10], packets[i+11] = demucsBedGain*.2, demucsBedGain*.2
+		packets[i+12], packets[i+13] = demucsBedGain*.13, demucsBedGain*.13
+		packets[i+14], packets[i+15] = demucsBedGain*.1, demucsBedGain*.1
 	}
 	base := &dolbyTestStream{samples: pcm}
 	s := &demucsStream{stream: base, mix: 1,

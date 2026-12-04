@@ -24,17 +24,33 @@ type automixBar struct {
 	beats, inBeats    int
 }
 
+// AutomixMode describes which transition strategy AutoMix chose for the queued pair.
+type AutomixMode string
+
+const (
+	AutomixModeStandard  AutomixMode = ""
+	AutomixModeBeatmatch AutomixMode = "beatmatch"
+	AutomixModeLoop      AutomixMode = "loop"
+	AutomixModeNative    AutomixMode = "native"
+	AutomixModeEchoOut   AutomixMode = "echo"
+	AutomixModeHarmonic  AutomixMode = "harmonic"
+	AutomixModeBridge    AutomixMode = "bridge"
+)
+
 type automixPlan struct {
+	mode                 AutomixMode
 	cue, target, overlap time.Duration
 	rampStart            time.Duration
 	pivot                time.Duration
 	bars                 [automixBars]automixBar
 	count, inBars, beats int
+	pitchSemitones       int // optional ±1 semitone instrumental nudge via Rubber Band R3
 	bridge               bool
 	stems                automixStemTiming
 	loop                 *automixLoopAudio
 	native               *automixNativeMix
 	tempo                *automixTempo
+	score                float64
 }
 
 func (m *automixPlan) timed() bool { return m != nil && (m.count > 0 || m.bridge) }
@@ -65,6 +81,8 @@ type automixPreparation struct {
 // AutomixInfo describes the queued or playing transition in source time.
 type AutomixInfo struct {
 	Active, Queued, Bridge           bool
+	Mode                             AutomixMode
+	PitchShift                       int
 	Preloading, Ready, PreloadFailed bool
 	Progress                         float64
 	Next                             string
@@ -101,7 +119,7 @@ func (p *Player) AutomixInfo() AutomixInfo {
 		return info
 	}
 	info.Active, info.Queued, info.Bars, info.Beats = p.AutomixActive(), true, plan.inBars, plan.beats
-	info.Bridge = plan.bridge
+	info.Bridge, info.Mode, info.PitchShift = plan.bridge, plan.mode, plan.pitchSemitones
 	info.Start, info.Cue, info.Overlap = plan.target, plan.cue, plan.overlap
 	if plan.count > 0 {
 		bar := plan.bars[0]

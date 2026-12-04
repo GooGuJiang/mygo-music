@@ -2,6 +2,23 @@
 
 All notable changes to MyGo Music are written down here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.1.34] - 2026-12-04
+
+### Added
+
+- Embedded LinkSeg-9c (9-class song structure segmentation) and ChordNet 2E1D (real-time chord recognition) inside the Windows x64 `mygo-demucs.exe` worker (`mix-v4`), enabling structure-aware and chord-aware AutoMix transitions, DJ Echo-Out handoffs for large BPM jumps, and harmonic transitions for beatless or rubato tracks.
+- Added an optional **Harmonic pitch nudge (±1 semitone)** toggle under AutoMix settings using Rubber Band R3 (`mygo_stretch_set_pitch`), nudging only the instrumental accompaniment by ±1 semitone when a half-step key clash can be resolved cleanly.
+- Progress bars, Now Playing, the stage bar, and the BPM curve panel now display 9-class song structure bands (`Intro`, `Verse`, `Pre`, `Chorus`, `Post`, `Bridge`, `Inst`, `Outro`), clickable section labels, hover section/chord previews, and fixed-width live section and chord badges.
+- Added whole-track BPM curve analysis and visualization alongside bundled metronome click/downbeat audio samples and smoother playhead motion.
+
+### Changed
+
+- Rewrote the AutoMix loop engine with a strict anti-fade-out boundary so transitions repeat harmonically matched, full-energy 1/2/4-bar loops with equal-power seams, vocal echo clearing, and progressive stem/filter dissolve instead of jumping back into the outgoing track's fade-out tail.
+- Reduced `mygo-demucs.exe` peak CUDA VRAM usage by over 91% (from ~6.4 GB to ~535 MB) by running background ONNX analysis models (`Beat This`, `LinkSeg-9c`, `ChordNet`) on CPU with arena shrinkage and on-demand session release while keeping real-time `HTDemucs` on CUDA.
+- Demucs stem mixing (including full stem mute) can now be used independently of Dolby Audio, with immediate live gain updates and corrected stereo stem scaling.
+
+[0.1.34]: https://github.com/GooGuJiang/mygo-music/compare/v0.1.33...v0.1.34
+
 ## [0.1.33] - 2026-11-27
 
 ### Added

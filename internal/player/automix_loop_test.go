@@ -104,8 +104,8 @@ func TestAutomixLoopPlaysSeparatedRepeat(t *testing.T) {
 	}
 }
 
-// After the repeated bar, the loop exits into the natural playhead instead of replaying the OUT tail.
-func TestAutomixLoopResumesNaturalPlayhead(t *testing.T) {
+// After the repeated bar, the loop stays wrapped inside the steady groove instead of jumping back into a fading outro tail.
+func TestAutomixLoopNeverResumesFadeOutTail(t *testing.T) {
 	const rate = 48000
 	cut := automixLoopCut{start: time.Second, end: 3 * time.Second, voice: 400 * time.Millisecond}
 	dry := make([]float32, 2*7*rate)
@@ -124,8 +124,8 @@ func TestAutomixLoopResumesNaturalPlayhead(t *testing.T) {
 	frame := func(at time.Duration) float32 {
 		return loop.frames[int((at-begin)*rate/time.Second)][2*demucsOther]
 	}
-	if got := frame(pivot + 100*time.Millisecond); got <= 2.1 {
-		t.Fatalf("loop exit still replayed the OUT tail: %f", got)
+	if got := frame(pivot + 100*time.Millisecond); got < 1.05 || got > 1.15 {
+		t.Fatalf("loop exit jumped into the decaying outro tail instead of wrapping cleanly: %f", got)
 	}
 }
 

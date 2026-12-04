@@ -73,6 +73,9 @@ func (a *app) loadAccount(lib *library) {
 			case (was == nil) != (acc == nil):
 				a.afterAccount(lib)
 			}
+			if acc != nil {
+				a.restoreTogetherRoom(lib)
+			}
 		})
 	}()
 }
@@ -154,6 +157,9 @@ func (a *app) startSignIn() {
 			}
 			lib.account = acc
 			a.afterAccount(lib)
+			if acc != nil {
+				a.restoreTogetherRoom(lib)
+			}
 			// Signed in to another source from the settings: that's the one they're
 			// after. One finishing after they closed the dialog doesn't move them.
 			if current && a.library != lib {
@@ -180,6 +186,10 @@ func (a *app) signInPrompted(prompt music.SignInPrompt) {
 
 // signOut signs out of a source.
 func (a *app) signOut(lib *library) {
+	if a.together.lib == lib {
+		a.clearTogetherRoom("")
+	}
+	lib.togetherRestored = false
 	lib.account = nil
 	a.afterAccount(lib)
 	go func() {

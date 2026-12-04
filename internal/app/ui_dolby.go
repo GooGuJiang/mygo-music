@@ -81,7 +81,7 @@ func (a *app) dolbyButton(c *ui.Context) {
 		color = p.accent
 	}
 	label := T("Dolby Processing")
-	b := iconButton(c.Key("dolby-button"), iconDolby, 16, color, label)
+	b := barIconButton(c.Key("dolby-button"), iconDolby, 16, color, label)
 	if b.Clicked() {
 		a.dolbyOpen = !a.dolbyOpen
 	}
@@ -283,8 +283,13 @@ func (a *app) dolbySettings(c *ui.Context, row settingsRow) {
 		ui.Button(c.Key("import-cuda"), label).Disabled(a.cudaImporting).OnClick(a.startCUDAImport)
 	})
 	row(T("Automix"), T("Crossfade queued tracks. Demucs adds beat and key matching in stereo."), func() {
-		if ui.Switch(c.Key("automix"), &s.Automix).Label(T("Automix")).Changed() {
-			a.changed()
+		if ui.Switch(c.Key("automix"), &s.Automix).Label(T("Automix")).Disabled(a.togetherActive()).Changed() {
+			if a.togetherActive() {
+				s.Automix = false
+				a.toast = T("Automix is disabled during Listen Together")
+			} else {
+				a.changed()
+			}
 		}
 	})
 	if s.Automix || s.AutomixPitchShift {

@@ -37,6 +37,8 @@ var capabilities = []string{
 	"stations", "stationNext",
 	"comments", "likeComment", "postComment",
 	"lyrics", "stream",
+	"togetherStatus", "togetherCreate", "togetherJoin", "togetherLeave",
+	"togetherSync", "togetherHeartbeat", "togetherReportCommand", "togetherReportList",
 }
 
 func probeCaps(src music.Source) map[string]bool {
@@ -61,6 +63,9 @@ type library struct {
 	account      *music.Account
 	accountBusy  bool // it's being asked who's signed in
 	accountAsked bool // it has said who's signed in, or failed to
+	// togetherRestored records whether startup checked this source for an
+	// active Listen Together room to rejoin.
+	togetherRestored bool
 	// needsSignIn and needsSetup say the source answered ErrSignIn or
 	// ErrSetup, and asked says the listener was already taken there once.
 	needsSignIn, needsSetup bool
@@ -181,6 +186,11 @@ func (a *app) trackLib(tr *music.Track) *library {
 func (a *app) boot() {
 	a.keepCheckingPlugins()
 	a.startLibrary(a.library)
+	if src := a.settings.TogetherSource; src != "" {
+		if lib := a.libOf(src); lib != nil && lib != a.library {
+			a.loadAccount(lib)
+		}
+	}
 	a.restoreSession()
 	if a.local != nil {
 		a.local.Rescan()

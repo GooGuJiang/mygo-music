@@ -77,6 +77,13 @@ func iconButton(c *ui.Context, icon *ui.SVG, size float32, color ui.Color, label
 	return b
 }
 
+// barIconButton is the sleeker player-bar utility variant of iconButton.
+func barIconButton(c *ui.Context, icon *ui.SVG, size float32, color ui.Color, label string) ui.Element {
+	b := barRoundButton(c, size, color, label)
+	b.Children(func() { ui.Icon(c, icon).Size(size, size) })
+	return b
+}
+
 // playButton is the icon button that plays and pauses, its icon turning
 // from one into the other.
 func playButton(c *ui.Context, playing bool, size float32, color ui.Color) ui.Element {
@@ -110,7 +117,16 @@ func playPause(c *ui.Context, b ui.Element, playing bool, size float32) {
 
 // roundButton is the button of iconButton, without its icon.
 func roundButton(c *ui.Context, size float32, color ui.Color, label string) ui.Element {
-	b := ui.ButtonBase(c).Size(size+16, size+16).Center().Radius(999).Label(label).TextColor(color)
+	return sizedRoundButton(c, size+16, color, label)
+}
+
+// barRoundButton is the sleeker 28px-class utility button for the bottom player bar.
+func barRoundButton(c *ui.Context, size float32, color ui.Color, label string) ui.Element {
+	return sizedRoundButton(c, size+12, color, label)
+}
+
+func sizedRoundButton(c *ui.Context, box float32, color ui.Color, label string) ui.Element {
+	b := ui.ButtonBase(c).Size(box, box).Center().Radius(999).Label(label).TextColor(color)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = ui.RGBA(128, 128, 128, 0.14)

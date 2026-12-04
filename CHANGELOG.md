@@ -2,6 +2,19 @@
 
 All notable changes to MyGo Music are written down here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.1.38] - 2026-12-05
+
+### Changed
+
+- Refined bottom player bar right-side utility spacing and grouping with compact `28px` buttons and subtle vertical dividers while preserving the BPM display, Automix, Metronome, Dolby, and Volume controls.
+- Improved playback queue helpers and plugin source integration.
+
+### Fixed
+
+- Fixed a crash when clicking the BPM curve plot in the bottom player bar caused by querying `LayoutBounds()` on an expired `ui.Element` inside an input callback; the plot now binds a persistent `ui.Handle`.
+
+[0.1.38]: https://github.com/GooGuJiang/mygo-music/compare/v0.1.37...v0.1.38
+
 ## [0.1.37] - 2026-12-04
 
 ### Fixed

@@ -99,12 +99,27 @@ type fakeSource struct {
 	lyrics      func(id string) (*music.Lyrics, error)
 	stream      func(id, quality string) (*music.Stream, error)
 	setSetting  func(key, value string) error
+
+	togetherStatus        func() (*music.TogetherRoom, error)
+	togetherCreate        func(songID string) (*music.TogetherRoom, error)
+	togetherJoin          func(invite string) (*music.TogetherRoom, error)
+	togetherLeave         func(roomID string) error
+	togetherSync          func(roomID string, knownTrackIDs []string, notice bool) (*music.TogetherRoom, error)
+	togetherHeartbeat     func(roomID, songID, playStatus string, progress int64) error
+	togetherReportCommand func(report music.TogetherCommandReport) error
+	togetherReportList    func(report music.TogetherListReport) error
 }
 
 func newFakeSource(id string) *fakeSource {
 	s := &fakeSource{info: music.Info{ID: id, Name: id, Playback: music.PlaybackStream}, caps: map[string]bool{}, vals: map[string]string{}}
 	for _, name := range capabilities {
 		s.caps[name] = true
+	}
+	for _, name := range []string{
+		"togetherStatus", "togetherCreate", "togetherJoin", "togetherLeave",
+		"togetherSync", "togetherHeartbeat", "togetherReportCommand", "togetherReportList",
+	} {
+		delete(s.caps, name)
 	}
 	return s
 }
@@ -351,7 +366,59 @@ func (s *fakeSource) RemoteState() (*music.RemoteState, error) {
 func (s *fakeSource) RemoteDevices() ([]music.Device, error) { return nil, music.ErrUnsupported }
 func (s *fakeSource) RemoteUse(deviceID string) error        { return music.ErrUnsupported }
 
-var _ music.Source = (*fakeSource)(nil)
+func (s *fakeSource) TogetherStatus() (*music.TogetherRoom, error) {
+	if s.togetherStatus == nil {
+		return nil, nil
+	}
+	return s.togetherStatus()
+}
+func (s *fakeSource) TogetherCreate(songID string) (*music.TogetherRoom, error) {
+	if s.togetherCreate == nil {
+		return nil, music.ErrUnsupported
+	}
+	return s.togetherCreate(songID)
+}
+func (s *fakeSource) TogetherJoin(invite string) (*music.TogetherRoom, error) {
+	if s.togetherJoin == nil {
+		return nil, music.ErrUnsupported
+	}
+	return s.togetherJoin(invite)
+}
+func (s *fakeSource) TogetherLeave(roomID string) error {
+	if s.togetherLeave == nil {
+		return nil
+	}
+	return s.togetherLeave(roomID)
+}
+func (s *fakeSource) TogetherSync(roomID string, knownTrackIDs []string, notice bool) (*music.TogetherRoom, error) {
+	if s.togetherSync == nil {
+		return nil, music.ErrUnsupported
+	}
+	return s.togetherSync(roomID, knownTrackIDs, notice)
+}
+func (s *fakeSource) TogetherHeartbeat(roomID, songID, playStatus string, progress int64) error {
+	if s.togetherHeartbeat == nil {
+		return nil
+	}
+	return s.togetherHeartbeat(roomID, songID, playStatus, progress)
+}
+func (s *fakeSource) TogetherReportCommand(report music.TogetherCommandReport) error {
+	if s.togetherReportCommand == nil {
+		return nil
+	}
+	return s.togetherReportCommand(report)
+}
+func (s *fakeSource) TogetherReportList(report music.TogetherListReport) error {
+	if s.togetherReportList == nil {
+		return nil
+	}
+	return s.togetherReportList(report)
+}
+
+var (
+	_ music.Source   = (*fakeSource)(nil)
+	_ music.Together = (*fakeSource)(nil)
+)
 
 // addFake adds a library of src to the app, started as if it had answered.
 func addFake(a *app, src music.Source) *library {

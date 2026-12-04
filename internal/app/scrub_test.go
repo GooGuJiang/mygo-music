@@ -70,6 +70,41 @@ func TestBPMSeekPosition(t *testing.T) {
 	}
 }
 
+// Regression test: clicking the BPM plot previously panicked because its input
+// handler called LayoutBounds() on a captured ui.Element after the build pass.
+func TestBPMPlotClickSeeksWithoutPanic(t *testing.T) {
+	a := newTestApp()
+	a.pl.Cue([]music.Track{song("7", "宝船")})
+	out := audio.NewPlayer(&silence{})
+	out.SetVolume(0)
+	out.Play()
+	a.pl.Attach(out)
+	defer out.Close()
+
+	points := []player.BPMPoint{
+		{At: 0, BPM: 118},
+		{At: time.Minute, BPM: 124},
+		{At: 2 * time.Minute, BPM: 120},
+	}
+	var plotRect ui.Rect
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Padding(12).Children(func() {
+			a.bpmCurvePlot(c, points, nil, a.pl.Duration())
+			plotRect = a.bpmPlot.Bounds(c)
+		})
+	}, 320, 160)
+	tt.Frame()
+	tt.Frame()
+	if plotRect.W <= 0 || plotRect.H <= 0 {
+		t.Fatalf("BPM plot was not laid out: %+v", plotRect)
+	}
+	tt.ClickAt(plotRect.X+plotRect.W*0.5, plotRect.Y+plotRect.H*0.5)
+	tt.Frame()
+	if pos := a.pl.Position(); pos < 90*time.Second || pos > 110*time.Second {
+		t.Fatalf("clicking middle of BPM plot sought to %v, want ~100s", pos)
+	}
+}
+
 // Regression test: previously the player bar pinned the live section/chord badge
 // with Absolute().Right(44), causing the Repeat button to overlap the Intro pill.
 func TestPlayerBarLiveBadgeDoesNotOverlapRepeat(t *testing.T) {

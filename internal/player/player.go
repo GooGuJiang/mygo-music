@@ -369,25 +369,132 @@ func (p *Player) shuffleOrder(first int) {
 
 func (p *Player) ToggleShuffle() {
 	p.shuffle = !p.shuffle
-	if len(p.order) == 0 {
-		return
-	}
-	cur := p.order[max(p.at, 0)]
-	if p.shuffle {
-		p.shuffleOrder(cur)
-		p.at = 0
-	} else {
-		for i := range p.order {
-			p.order[i] = i
+	if len(p.order) > 0 {
+		cur := p.order[max(p.at, 0)]
+		if p.shuffle {
+			p.shuffleOrder(cur)
+			p.at = 0
+		} else {
+			for i := range p.order {
+				p.order[i] = i
+			}
+			p.at = cur
 		}
-		p.at = cur
+		p.refreshAhead()
 	}
-	p.refreshAhead()
+	if p.Changed != nil {
+		p.Changed()
+	}
 }
 
 func (p *Player) CycleRepeat() {
 	p.repeat = (p.repeat + 1) % 3
 	p.refreshAhead()
+	if p.Changed != nil {
+		p.Changed()
+	}
+}
+
+// CancelAutomix aborts any pending or active automix crossfade immediately.
+func (p *Player) CancelAutomix() {
+	p.cancelAutomixPrep()
+	p.finishHandoff(p.handoff)
+}
+
+// SetPlayMode sets shuffle and repeat directly without toggling blindly.
+func (p *Player) SetPlayMode(shuffle bool, repeat RepeatMode) {
+	repeat = repeat % 3
+	if p.shuffle == shuffle && p.repeat == repeat {
+		return
+	}
+	shuffleChanged := p.shuffle != shuffle
+	p.shuffle, p.repeat = shuffle, repeat
+	if shuffleChanged && len(p.order) > 0 {
+		cur := p.order[max(p.at, 0)]
+		if p.shuffle {
+			p.shuffleOrder(cur)
+			p.at = 0
+		} else {
+			for i := range p.order {
+				p.order[i] = i
+			}
+			p.at = cur
+		}
+	}
+	p.refreshAhead()
+	if p.Changed != nil {
+		p.Changed()
+	}
+}
+
+// SyncQueue replaces the queue with tracks and loads start at from, either
+// playing or paused, for synchronized sessions such as Listen Together.
+func (p *Player) SyncQueue(tracks []music.Track, start int, playing bool, from time.Duration) {
+	if len(tracks) == 0 {
+		return
+	}
+	p.endRadio()
+	start = max(0, min(start, len(tracks)-1))
+	p.queue = append([]music.Track(nil), tracks...)
+	p.order = make([]int, len(p.queue))
+	for i := range p.order {
+		p.order[i] = i
+	}
+	if p.shuffle {
+		p.shuffleOrder(start)
+		start = 0
+	}
+	p.loadSkipping(start, 0, stay, playing, max(0, from))
+}
+
+// JumpAt loads queue track i at from, playing or paused.
+func (p *Player) JumpAt(i int, playing bool, from time.Duration) {
+	for k, v := range p.order {
+		if v == i {
+			p.loadSkipping(k, 0, stay, playing, max(0, from))
+			return
+		}
+	}
+}
+
+// SetPlaying changes playback to playing when it differs from the current state.
+func (p *Player) SetPlaying(playing bool) {
+	if p.playing != playing {
+		p.TogglePlay()
+	}
+}
+
+// ReplaceQueueKeepCurrent updates the queue to tracks without interrupting the
+// currently playing track when it is still present in tracks.
+func (p *Player) ReplaceQueueKeepCurrent(tracks []music.Track) bool {
+	if len(tracks) == 0 || p.track == nil {
+		return false
+	}
+	curIdx := -1
+	for i, t := range tracks {
+		if t.ID == p.track.ID && t.Source == p.track.Source {
+			curIdx = i
+			break
+		}
+	}
+	if curIdx < 0 {
+		return false
+	}
+	p.endRadio()
+	p.queue = append([]music.Track(nil), tracks...)
+	p.order = make([]int, len(p.queue))
+	for i := range p.order {
+		p.order[i] = i
+	}
+	if p.shuffle {
+		p.shuffleOrder(curIdx)
+		p.at = 0
+	} else {
+		p.at = curIdx
+	}
+	p.track = &p.queue[curIdx]
+	p.refreshAhead()
+	return true
 }
 
 // Current returns the track playing or loading, or nil.
@@ -857,6 +964,9 @@ func (p *Player) loadTrack(at, skipped, dir int, play bool, from, overlap time.D
 	p.pending = from
 	p.recorded = ""
 	p.announce(&t, nil)
+	if p.Changed != nil {
+		p.Changed()
+	}
 	p.refill()
 
 	p.loadCover(gen, &t)

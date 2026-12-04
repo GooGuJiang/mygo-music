@@ -96,6 +96,7 @@ type app struct {
 	signInOver     *atomic.Pointer[mygo.Window]
 	naming         nameDialog                   // the name of a playlist asked for
 	deleting       deleteDialog                 // whether to delete a playlist, asked
+	together       togetherState                // Listen Together room state and dialog
 	toast          string                       // a message to show once
 	dailySpin      spinState                    // the record on the feature card
 	dailyBars      barState                     // the bars on its play button
@@ -153,6 +154,7 @@ type app struct {
 	metronomeVolumeOpen bool
 	automixInfoOpen     bool
 	bpmCurveOpen        bool
+	bpmPlot             ui.Handle
 	volumesDirty        bool
 	volumeSaveAt        time.Time
 	dolbyOpen           bool
@@ -307,6 +309,9 @@ func (a *app) setPluginEnabled(lib *library, on bool) {
 	a.settings.DisabledPlugins = disabled
 	a.enabledChanged()
 	if !on {
+		if a.together.lib == lib {
+			a.clearTogetherRoom("")
+		}
 		if a.library == lib {
 			a.switchSource(a.libs[0].id)
 		}
@@ -373,7 +378,7 @@ func Run() error {
 		a.pl.Failed = a.sourceFailed
 		a.pl.Quality = func() string { return a.settings.Quality }
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
-		a.pl.Automix = func() bool { return a.settings.Automix }
+		a.pl.Automix = func() bool { return a.settings.Automix && !a.togetherActive() }
 		a.pl.AutomixPitchShift = func() bool { return a.settings.AutomixPitchShift }
 		if dolbySupported {
 			a.pl.Dolby = a.settings.dolbyProfile
@@ -386,6 +391,7 @@ func Run() error {
 		a.pl.Changed = func() {
 			a.keepSession()
 			a.syncCaptions()
+			a.onTogetherPlayerChanged()
 		}
 		a.applySavedVolumes()
 		a.win = mygo.NewWindow(mygo.WindowOptions{
@@ -454,6 +460,7 @@ func Run() error {
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
+		a.stopTogetherLoop()
 		a.saveVolumes()
 		a.saveSession()
 	})

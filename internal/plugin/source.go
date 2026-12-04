@@ -336,9 +336,71 @@ func (p *Plugin) RemoteUse(deviceID string) error {
 	return p.call("remoteUse", map[string]string{"deviceId": deviceID}, nil)
 }
 
+func (p *Plugin) TogetherStatus() (*music.TogetherRoom, error) {
+	var r *music.TogetherRoom
+	if err := p.call("togetherStatus", nil, &r); err != nil {
+		return nil, err
+	}
+	if r != nil {
+		p.stamp(r.Tracks)
+	}
+	return r, nil
+}
+
+func (p *Plugin) TogetherCreate(songID string) (*music.TogetherRoom, error) {
+	var r music.TogetherRoom
+	if err := p.call("togetherCreate", map[string]string{"songId": songID}, &r); err != nil {
+		return nil, err
+	}
+	p.stamp(r.Tracks)
+	return &r, nil
+}
+
+func (p *Plugin) TogetherJoin(invite string) (*music.TogetherRoom, error) {
+	var r music.TogetherRoom
+	if err := p.call("togetherJoin", map[string]string{"invite": invite}, &r); err != nil {
+		return nil, err
+	}
+	p.stamp(r.Tracks)
+	return &r, nil
+}
+
+func (p *Plugin) TogetherLeave(roomID string) error {
+	return p.call("togetherLeave", map[string]string{"roomId": roomID}, nil)
+}
+
+func (p *Plugin) TogetherSync(roomID string, knownTrackIDs []string, notice bool) (*music.TogetherRoom, error) {
+	var r *music.TogetherRoom
+	if err := p.call("togetherSync", map[string]any{"roomId": roomID, "knownTrackIds": knownTrackIDs, "notice": notice}, &r); err != nil {
+		return nil, err
+	}
+	if r != nil {
+		p.stamp(r.Tracks)
+	}
+	return r, nil
+}
+
+func (p *Plugin) TogetherHeartbeat(roomID, songID, playStatus string, progress int64) error {
+	return p.call("togetherHeartbeat", map[string]any{
+		"roomId":     roomID,
+		"songId":     songID,
+		"playStatus": playStatus,
+		"progress":   progress,
+	}, nil)
+}
+
+func (p *Plugin) TogetherReportCommand(report music.TogetherCommandReport) error {
+	return p.call("togetherReportCommand", report, nil)
+}
+
+func (p *Plugin) TogetherReportList(report music.TogetherListReport) error {
+	return p.call("togetherReportList", report, nil)
+}
+
 var (
 	_ music.Source   = (*Plugin)(nil)
 	_ music.Recorder = (*Plugin)(nil)
+	_ music.Together = (*Plugin)(nil)
 )
 
 // hasHeader reports whether headers has name, in any case.

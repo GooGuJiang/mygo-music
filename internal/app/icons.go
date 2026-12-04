@@ -19,6 +19,10 @@ var iconDolby = fillIcon(`<path d="M0 3.564v16.872h2.488c4.648 0 8.438-3.788 8.4
 var (
 	iconAutomix   = strokeIcon(`<circle cx="9" cy="9" r="6"/><circle cx="15" cy="15" r="6"/>`)
 	iconMetronome = strokeIcon(`<path d="M4 21 9 4h6l5 17H4zM8 17h8"/>`)
+	iconTogether  = strokeIcon(`<circle cx="9.2" cy="8" r="3.2"/><path d="M3.5 19.2c0-3.1 2.5-5.2 5.7-5.2s5.7 2.1 5.7 5.2"/><path d="M14.8 5.4a3.2 3.2 0 0 1 0 5.2"/><path d="M17.2 14.3c1.8.8 3.3 2.5 3.3 4.9"/><path d="M3.6 5.6a5.2 5.2 0 0 0 0 4.8"/><path d="M20.4 5.6a5.2 5.2 0 0 1 0 4.8"/>`)
+	iconTogetherLeave = strokeIcon(`<circle cx="12" cy="8" r="3.4"/><path d="M5.5 19.2c0-3.2 2.9-5.2 6.5-5.2s6.5 2 6.5 5.2"/><path d="M5 5.6a5.2 5.2 0 0 0 0 4.8"/><path d="M19 5.6a5.2 5.2 0 0 1 0 4.8"/>`)
+	iconCopy      = strokeIcon(`<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
+	iconLink      = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`)
 	iconPlay      = fillIcon(`<path d="M7 4.6v14.8c0 .8.9 1.3 1.6.9l12-7.4c.6-.4.6-1.3 0-1.7l-12-7.4C7.9 3.3 7 3.8 7 4.6z"/>`)
 	iconPause     = fillIcon(`<rect x="5.5" y="4" width="4.5" height="16" rx="1.4"/><rect x="14" y="4" width="4.5" height="16" rx="1.4"/>`)
 	iconNext      = fillIcon(`<path d="M3 5.6v12.8c0 .8.9 1.3 1.6.8l9.4-6.4c.6-.4.6-1.2 0-1.6L4.6 4.8C3.9 4.3 3 4.8 3 5.6z"/><path d="M12 5.6v12.8c0 .8.9 1.3 1.6.8l9.4-6.4c.6-.4.6-1.2 0-1.6l-9.4-6.4c-.7-.5-1.6 0-1.6.8z" transform="translate(-1.5 0)"/>`)
@@ -90,6 +94,8 @@ func navIcon(name string) *ui.SVG {
 		return iconSearch
 	case "star":
 		return iconStar
+	case "together":
+		return iconTogether
 	}
 	return iconNote
 }

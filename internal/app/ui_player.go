@@ -251,7 +251,7 @@ func (a *app) tickTimes(c *ui.Context) {
 // percent over it. The wheel over the speaker turns it up and down
 // without opening it.
 func (a *app) volumeButton(c *ui.Context, color ui.Color) {
-	b := iconButton(c.Key("volume-button"), volumeIcon(a.volume), 16, color, T("Volume"))
+	b := barIconButton(c.Key("volume-button"), volumeIcon(a.volume), 16, color, T("Volume"))
 	if b.Clicked() {
 		a.volumeOpen = !a.volumeOpen
 	}
@@ -478,11 +478,15 @@ func (a *app) playerBar(c *ui.Context) {
 	// The controls keep the middle, between sides that share what is left:
 	// narrower, the middle shrinks, and what plays keeps room
 	// for its cover, some of its title and its heart.
-	const barPadding, barGap, trackWidth = 20, 20, 150
-	controls, middleMin, trackMin := float32(3*32+2*4), float32(300), float32(trackWidth) // lyrics, queue and speaker
+	const barPadding, barGap, trackWidth = 16, 14, 150
+	showTogether := a.canTogether()
+	controls, middleMin, trackMin := float32(3*28+7+3*2), float32(300), float32(trackWidth) // lyrics, queue, divider and speaker
+	if showTogether {
+		controls += 28 + 2
+	}
 	middleWidth := float32(440)
 	if dolbySupported {
-		controls += 3*(32+4) + 62
+		controls += 54 + 3*(28+2) + 7 + 2*2 // BPM, automix, metronome, dolby and divider
 		middleMin, trackMin = 192, 102
 		width, _ := c.Size()
 		middleWidth = min(middleWidth, max(middleMin, width-sidebarWidth-2*(barPadding+barGap)-controls-trackWidth))
@@ -562,8 +566,8 @@ func (a *app) playerBar(c *ui.Context) {
 			}
 		})
 
-		// Lyrics and volume.
-		ui.Row(c).Grow(1).Basis(0).MinWidth(controls).Justify(ui.End).AlignItems(ui.Center).Gap(4).Children(func() {
+		// Lyrics, rhythm/audio tools and volume.
+		ui.Row(c).Grow(1).Basis(0).MinWidth(controls).Justify(ui.End).AlignItems(ui.Center).Gap(2).Children(func() {
 			lyr := p.muted
 			if a.nowPlaying {
 				lyr = p.accent
@@ -572,19 +576,26 @@ func (a *app) playerBar(c *ui.Context) {
 			if tr != nil && tr.ShowID != "" {
 				label = T("About This Episode")
 			}
-			if iconButton(c.Key("lyrics"), iconLyrics, 16, lyr, label).Clicked() && tr != nil {
+			if barIconButton(c.Key("lyrics"), iconLyrics, 16, lyr, label).Clicked() && tr != nil {
 				a.nowPlaying, a.npPane = true, a.lyricsPaneChosen()
 			}
-			if iconButton(c.Key("queue"), iconQueue, 16, p.muted, T("Queue")).Clicked() && tr != nil {
+			if barIconButton(c.Key("queue"), iconQueue, 16, p.muted, T("Queue")).Clicked() && tr != nil {
 				a.nowPlaying, a.npPane = true, paneQueue
 			}
+			a.togetherButton(c)
+			a.playerBarDivider(c)
 			if dolbySupported {
 				a.rhythmButtons(c)
 				a.dolbyButton(c)
+				a.playerBarDivider(c)
 			}
 			a.volumeButton(c, p.text.Alpha(0.75))
 		})
 	})
+}
+
+func (a *app) playerBarDivider(c *ui.Context) {
+	ui.Box(c).Size(1, 14).MarginX(3).Background(a.pal.hairline).Shrink(0)
 }
 
 func (a *app) playerBarTransportRow(c *ui.Context, middleWidth, pillW float32, drawPill func()) {
@@ -612,8 +623,14 @@ func (a *app) rhythmButtons(c *ui.Context) {
 	if bpm := a.pl.BPM(); bpm > 0 {
 		tempo = strconv.Itoa(bpm) + " BPM"
 	}
-	bpm := ui.ButtonBase(c.Key("bpm")).Width(58).FocusRing(false).Label(T("BPM Curve")).Children(func() {
-		ui.Text(c, tempo).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted).Width(58).TextAlign(ui.End)
+	bpm := ui.ButtonBase(c.Key("bpm")).Size(54, 26).Center().Radius(999).FocusRing(false).Label(T("BPM Curve"))
+	bpmBg := ui.Transparent
+	if bpm.Hovered() || a.bpmCurveOpen {
+		bpmBg = ui.RGBA(128, 128, 128, 0.14)
+	}
+	bpm.Background(bpm.AnimateColor("bg", bpmBg, ui.Animation{Duration: 120 * time.Millisecond}))
+	bpm.Children(func() {
+		ui.Text(c, tempo).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted).SingleLine()
 	})
 	if bpm.Clicked() {
 		a.bpmCurveOpen = !a.bpmCurveOpen
@@ -626,13 +643,18 @@ func (a *app) rhythmButtons(c *ui.Context) {
 	switch {
 	case a.pl.AutomixActive():
 		mix, mixLabel = p.accent, T("Automix in progress")
-	case a.settings.Automix:
+	case a.settings.Automix && !a.togetherActive():
 		mix, mixLabel = p.text, T("Disable Automix")
 	}
-	automix := iconButton(c.Key("automix"), iconAutomix, 16, mix, mixLabel)
+	automix := barIconButton(c.Key("automix"), iconAutomix, 16, mix, mixLabel)
 	if automix.Clicked() {
-		a.settings.Automix = !a.settings.Automix
-		a.changed()
+		if a.togetherActive() {
+			a.settings.Automix = false
+			a.toast = T("Automix is disabled during Listen Together")
+		} else {
+			a.settings.Automix = !a.settings.Automix
+			a.changed()
+		}
 	}
 	a.playerHoverPanel(c, automix, "automix-info", T("Automix"), &a.automixInfoOpen, func() bool {
 		a.automixDetails(c)
@@ -671,7 +693,7 @@ func (a *app) rhythmButtons(c *ui.Context) {
 }
 
 func metronomeButton(c *ui.Context, size float32, color ui.Color, label string, swing float32) ui.Element {
-	b := roundButton(c, size, color, label)
+	b := barRoundButton(c, size, color, label)
 	b.Children(func() {
 		ui.Box(c).Size(size, size).Children(func() {
 			ui.Icon(c, iconMetronome).Absolute().Left(0).Top(0).Size(size, size)
@@ -692,8 +714,11 @@ func metronomeButton(c *ui.Context, size float32, color ui.Color, label string, 
 }
 
 func (a *app) bpmCurveDetails(c *ui.Context) {
+	a.bpmCurvePlot(c, a.pl.BPMCurve(), a.pl.TrackSections(), a.pl.Duration())
+}
+
+func (a *app) bpmCurvePlot(c *ui.Context, points []player.BPMPoint, sections []player.TrackSection, trackDur time.Duration) {
 	p := a.pal
-	points := a.pl.BPMCurve()
 	ui.Column(c).Width(224).Gap(5).Children(func() {
 		if len(points) == 0 {
 			ui.Text(c, T("Analyzing BPM…")).FontSize(11).TextColor(p.muted)
@@ -704,16 +729,16 @@ func (a *app) bpmCurveDetails(c *ui.Context) {
 			lo, hi = min(lo, point.BPM), max(hi, point.BPM)
 		}
 		plotLo, plotHi := lo-5, hi+5
-		duration := a.pl.Duration().Seconds()
+		duration := trackDur.Seconds()
 		if duration <= 0 {
 			duration = points[len(points)-1].At.Seconds()
 		}
-		plot := ui.Box(c.Key("bpm-plot")).Height(62).Background(p.press).Radius(7)
+		plot := ui.Box(c.Key("bpm-plot")).Bind(&a.bpmPlot).Height(62).Background(p.press).Radius(7).Cursor(ui.CursorPointer)
 		plot.HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Kind != ui.InputPointerDown || ev.Button != 0 {
 				return false
 			}
-			if at := bpmSeekPosition(ev.X, plot.LayoutBounds().W, a.pl.Duration()); at >= 0 {
+			if at := bpmSeekPosition(ev.X, a.bpmPlot.Bounds(c).W, a.pl.Duration()); at >= 0 {
 				a.pl.Seek(at)
 				a.playbackMotion.position = at
 				a.playbackMotion.last = c.Now()
@@ -721,7 +746,6 @@ func (a *app) bpmCurveDetails(c *ui.Context) {
 			}
 			return true
 		})
-		sections := a.pl.TrackSections()
 		plot.Draw(func(painter *ui.Painter, r ui.Rect) {
 			drawBPMSectionBands(painter, r, sections, duration, p.accent)
 			const maxSamples = 128
@@ -748,7 +772,7 @@ func (a *app) bpmCurveDetails(c *ui.Context) {
 		})
 		ui.Row(c).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, Tf("%d–%d BPM", lo, hi)).FontSize(10.5).FontFeatures("tnum").TextColor(p.muted)
-			ui.Text(c, Tf("%s / %s", clock(a.playbackPosition(c)), clock(a.pl.Duration()))).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint)
+			ui.Text(c, Tf("%s / %s", clock(a.playbackPosition(c)), clock(trackDur))).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint)
 		})
 	})
 }
@@ -798,6 +822,8 @@ func (a *app) automixDetails(c *ui.Context) {
 		status = T("Original-tempo transition")
 	case info.Active:
 		status = T("Standard crossfade")
+	case a.togetherActive():
+		status = T("Automix is disabled during Listen Together")
 	case !a.settings.Automix:
 		status = T("Automix is off")
 	case info.Queued && info.Mode == player.AutomixModeLoop:

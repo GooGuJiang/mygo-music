@@ -102,6 +102,10 @@ type settings struct {
 	CacheMB int `json:"cacheMB"`
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
+	// TogetherSource and TogetherRoom remember an active Listen Together room
+	// across restarts so the app can rejoin and resync automatically.
+	TogetherSource string `json:"togetherSource,omitempty"`
+	TogetherRoom   string `json:"togetherRoom,omitempty"`
 
 	path string // where they were loaded from, and are saved to
 }

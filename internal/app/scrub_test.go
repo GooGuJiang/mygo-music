@@ -68,3 +68,53 @@ func TestBPMSeekPosition(t *testing.T) {
 		t.Fatalf("right BPM plot seek = %v", got)
 	}
 }
+
+// Regression test: previously the player bar pinned the live section/chord badge
+// with Absolute().Right(44), causing the Repeat button to overlap the Intro pill.
+func TestPlayerBarLiveBadgeDoesNotOverlapRepeat(t *testing.T) {
+	a := newTestApp()
+	const pillW = liveSectionBadgeWidth + liveBadgeGap + liveChordBadgeWidth
+	for _, tc := range []struct {
+		width    float32
+		wantPill bool
+	}{
+		{440, true},
+		{340, true},
+		{260, false},
+	} {
+		var pillRect ui.Rect
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Width(tc.width).AlignItems(ui.Stretch).Children(func() {
+				a.playerBarTransportRow(c, tc.width, pillW, func() {
+					row := ui.Row(c.Key("live-sec-chord")).Gap(liveBadgeGap).Shrink(0)
+					row.Children(func() {
+						ui.Text(c, "Intro").Width(liveSectionBadgeWidth).SingleLine()
+						ui.Text(c, "F#sus4").Width(liveChordBadgeWidth).SingleLine()
+					})
+					pillRect = row.LayoutBounds()
+				})
+			})
+		}, 600, 120)
+		tt.Frame()
+		tt.Frame()
+		rep, ok := tt.Find("Repeat")
+		if !ok {
+			t.Fatalf("width %.0f: missing Repeat button", tc.width)
+		}
+		if !tc.wantPill {
+			if pillRect.W > 0 {
+				t.Fatalf("width %.0f: expected pill hidden in narrow bar, got rect %+v", tc.width, pillRect)
+			}
+			continue
+		}
+		if pillRect.W <= 0 {
+			t.Fatalf("width %.0f: expected pill laid out, got rect %+v", tc.width, pillRect)
+		}
+		if gap := pillRect.X - (rep.X + rep.W); gap < 7 {
+			t.Fatalf("width %.0f: Repeat (%+v) overlaps or crowds live pill (%+v), gap=%.1f", tc.width, rep, pillRect, gap)
+		}
+		if pillRect.X+pillRect.W > tc.width+0.5 {
+			t.Fatalf("width %.0f: live pill (%+v) overflows middle column", tc.width, pillRect)
+		}
+	}
+}

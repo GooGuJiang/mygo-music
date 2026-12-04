@@ -163,6 +163,29 @@ func (a *app) scrubberPreviewOverlay(c *ui.Context, s ui.Element, st *scrubState
 	})
 }
 
+const (
+	liveSectionBadgeWidth = 48
+	liveChordBadgeWidth   = 52
+	liveBadgeGap          = 4
+)
+
+// liveSectionChordPillWidth returns the exact fixed width of liveSectionChordPill
+// for the current track, or 0 when neither sections nor chords are available.
+func (a *app) liveSectionChordPillWidth() float32 {
+	hasSections := len(a.pl.TrackSections()) > 0
+	hasChords := len(a.pl.TrackChords()) > 0
+	switch {
+	case hasSections && hasChords:
+		return liveSectionBadgeWidth + liveBadgeGap + liveChordBadgeWidth
+	case hasSections:
+		return liveSectionBadgeWidth
+	case hasChords:
+		return liveChordBadgeWidth
+	default:
+		return 0
+	}
+}
+
 // liveSectionChordPill renders fixed-width real-time section and chord badges so
 // changing from short labels ("C", "Pre") to long ones ("C#m7b5", "Chorus") never shifts layout.
 func (a *app) liveSectionChordPill(c *ui.Context, at time.Duration, lightOnDark bool) {
@@ -181,7 +204,7 @@ func (a *app) liveSectionChordPill(c *ui.Context, at time.Duration, lightOnDark 
 		chordMuted = white.Alpha(0.4)
 		chordBg = white.Alpha(0.14)
 	}
-	ui.Row(c.Key("live-sec-chord")).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c.Key("live-sec-chord")).Gap(liveBadgeGap).AlignItems(ui.Center).Shrink(0).Children(func() {
 		if hasSections {
 			label := "—"
 			fg := chordMuted
@@ -193,7 +216,7 @@ func (a *app) liveSectionChordPill(c *ui.Context, at time.Duration, lightOnDark 
 				bg = col.Alpha(0.16)
 			}
 			ui.Text(c, label).FontSize(9.5).FontWeight(700).TextColor(fg).
-				Width(48).TextAlign(ui.Center).Padding(1, 4).Radius(4).Background(bg).SingleLine()
+				Width(liveSectionBadgeWidth).TextAlign(ui.Center).Padding(1, 4).Radius(4).Background(bg).SingleLine()
 		}
 		if hasChords {
 			name := "—"
@@ -203,7 +226,7 @@ func (a *app) liveSectionChordPill(c *ui.Context, at time.Duration, lightOnDark 
 				fg = chordFg
 			}
 			ui.Text(c, name).FontSize(10).FontWeight(700).FontFeatures("tnum").TextColor(fg).
-				Width(52).TextAlign(ui.Center).Padding(1, 4).Radius(4).Background(chordBg).SingleLine()
+				Width(liveChordBadgeWidth).TextAlign(ui.Center).Padding(1, 4).Radius(4).Background(chordBg).SingleLine()
 		}
 	})
 }

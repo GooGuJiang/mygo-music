@@ -428,7 +428,7 @@ func (a *app) volumeSlider(c *ui.Context, color, track ui.Color, width float32) 
 // transport is the row of controls: shuffle, previous, play, next, repeat.
 func (a *app) transport(c *ui.Context, color, dim, on ui.Color, size float32) {
 	pl := a.pl
-	ui.Row(c).Gap(size * 0.5).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+	ui.Row(c).Gap(size * 0.5).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).Children(func() {
 		shuffle := dim
 		if pl.Shuffle() {
 			shuffle = on
@@ -542,12 +542,8 @@ func (a *app) playerBar(c *ui.Context) {
 		// Controls over the progress.
 		ui.Column(c).Width(middleWidth).Shrink(1).MinWidth(middleMin).Gap(0).AlignItems(ui.Stretch).Children(func() {
 			pos := a.playbackPosition(c)
-			ui.Box(c).Children(func() {
-				a.transport(c, p.text, p.muted, p.accent, 18)
-				// Live section + chord badge pinned cleanly on the right of the transport row.
-				ui.Box(c).Absolute().Right(44).Top(0).Bottom(0).Justify(ui.Center).Children(func() {
-					a.liveSectionChordPill(c, pos, false)
-				})
+			a.playerBarTransportRow(c, middleWidth, a.liveSectionChordPillWidth(), func() {
+				a.liveSectionChordPill(c, pos, false)
 			})
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Margin(-4, 0, 0, 0).Children(func() {
 				ui.Text(c, clock(pos)).FontSize(10.5).FontFeatures("tnum").TextColor(p.faint).Width(34).TextAlign(ui.End)
@@ -583,6 +579,21 @@ func (a *app) playerBar(c *ui.Context) {
 			}
 			a.volumeButton(c, p.text.Alpha(0.75))
 		})
+	})
+}
+
+func (a *app) playerBarTransportRow(c *ui.Context, middleWidth, pillW float32, drawPill func()) {
+	p := a.pal
+	// Transport is ~192px wide; only show the live section/chord pill inline
+	// when it fits cleanly to the right without overlapping the repeat button.
+	showPill := pillW > 0 && middleWidth >= 196+16+pillW
+	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Box(c).Grow(1).Basis(0).MinWidth(0)
+		a.transport(c, p.text, p.muted, p.accent, 18)
+		right := ui.Row(c).Grow(1).Basis(0).MinWidth(0).Justify(ui.End).AlignItems(ui.Center)
+		if showPill {
+			right.MinWidth(pillW).Children(drawPill)
+		}
 	})
 }
 

@@ -2,6 +2,14 @@
 
 All notable changes to MyGo Music are written down here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.1.35] - 2026-12-04
+
+### Fixed
+
+- Fixed the live section and chord badges in the bottom player bar overlapping the Repeat button by replacing the absolute right-pinned overlay with a responsive three-slot flex transport row that keeps controls centered on wide windows, preserves spacing on medium widths, and hides the inline badge cleanly on narrow windows.
+
+[0.1.35]: https://github.com/GooGuJiang/mygo-music/compare/v0.1.34...v0.1.35
+
 ## [0.1.34] - 2026-12-04
 
 ### Added

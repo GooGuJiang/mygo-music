@@ -490,25 +490,34 @@ func detectIntroEntry(duration time.Duration, energy []automixEnergy, energyStar
 	return min(firstSound, max(0, duration-8*time.Second))
 }
 
-// selectAutomixWindows chooses the 24s outgoing and incoming analysis windows using full-track
-// structure and fade-out detection, avoiding dead fade-out tails and silent intros.
+// selectAutomixWindows chooses the outgoing and incoming analysis windows (up to 36s on full tracks,
+// 24s on shorter clips) using full-track structure and fade-out detection, giving 8–16 bar phrases
+// room to breathe while avoiding dead fade-out tails and silent intros.
 func selectAutomixWindows(outStruct, inStruct *structureAnalysis, outDuration, inDuration time.Duration) (outStart, outWindowEnd, inStart, inWindowEnd time.Duration) {
+	win := automixWindow
+	if outDuration > automixWindow+6*time.Second {
+		win = automixPairWindow
+	}
 	outWindowEnd = outDuration
 	if outStruct != nil {
 		if outStruct.fadeOutStart > 6*time.Second {
-			// Anchor the analysis window so ~20s lies BEFORE the fade-out onset and ~4s covers the ramp.
+			// Anchor the analysis window so ~32s lies BEFORE the fade-out onset and ~4s covers the ramp.
 			outWindowEnd = min(outDuration, outStruct.fadeOutStart+4*time.Second)
 		} else if outStruct.silenceStart > 6*time.Second && outStruct.silenceStart < outDuration {
 			outWindowEnd = min(outDuration, outStruct.silenceStart+time.Second)
 		}
 	}
-	outStart = max(0, outWindowEnd-automixWindow)
+	outStart = max(0, outWindowEnd-win)
 
+	inWin := automixWindow
+	if inDuration > automixWindow+6*time.Second {
+		inWin = automixPairWindow
+	}
 	inStart = 0
 	if inStruct != nil && inStruct.introEnd > 1500*time.Millisecond && inStruct.introEnd < inDuration-8*time.Second {
 		inStart = max(0, inStruct.introEnd-500*time.Millisecond)
 	}
-	inWindowEnd = min(inDuration, inStart+automixWindow)
+	inWindowEnd = min(inDuration, inStart+inWin)
 	return outStart, outWindowEnd, inStart, inWindowEnd
 }
 

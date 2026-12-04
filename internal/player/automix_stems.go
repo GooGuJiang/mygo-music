@@ -32,7 +32,7 @@ func planAutomixStems(out, in *beatTimeline, plan *automixPlan) automixStemTimin
 	// Finish trading the drums on the last beat with room for the new singer to enter.
 	deadline := max(beat, vocal-min(beat/2, 250*time.Millisecond))
 	drums := min(vocal/2, deadline)
-	var beats []time.Duration
+	var beats, downbeats []time.Duration
 	for _, event := range in.events {
 		elapsed := event.at - plan.cue
 		if elapsed >= plan.overlap {
@@ -40,6 +40,9 @@ func planAutomixStems(out, in *beatTimeline, plan *automixPlan) automixStemTimin
 		}
 		if elapsed > 0 {
 			beats = append(beats, elapsed)
+			if event.bar {
+				downbeats = append(downbeats, elapsed)
+			}
 			if elapsed <= deadline {
 				drums = elapsed
 			}
@@ -47,8 +50,8 @@ func planAutomixStems(out, in *beatTimeline, plan *automixPlan) automixStemTimin
 	}
 	planned := automixStemTiming{}
 	drumRamp := automixStemRamp{0, drums, .45}
-	bassRamp := automixStemRamp{max(0, drums-beat), min(plan.overlap, drums+beat/2), .20}
-	otherRamp := automixStemRamp{plan.overlap / 5, 4 * plan.overlap / 5, .12}
+	bassRamp := automixStemRamp{max(0, drums-beat), min(plan.overlap, drums+beat/2), .35}
+	otherRamp := automixStemRamp{plan.overlap / 5, 4 * plan.overlap / 5, .15}
 	voiceDepth := .75
 	voiceOutEnd := time.Duration(0)
 	var samples []automixStemSample
@@ -90,19 +93,37 @@ func planAutomixStems(out, in *beatTimeline, plan *automixPlan) automixStemTimin
 			drumMismatch = max(0, 1-drumCommon/math.Sqrt(drumOut*drumIn))
 		}
 		// A single active 100 ms observation should not duck an otherwise clean vocal handoff.
-		voiceDepth = .82 * min(1, 1.35*vocalPeak) * min(1, max(0, (vocalOverlap-1.5)/3))
+		voiceDepth = .90 * min(1, 1.35*vocalPeak) * min(1, max(0, (vocalOverlap-1.5)/3))
 		if entrance, ok := in.vocalEntrance(start, plan.cue+plan.overlap); ok {
 			voiceOutEnd = max(0, entrance-plan.cue-beat/2)
 		}
+		// Neural Mix / DJ choreography: crisp drum handoff + decisive Bass Swap anchored near
+		// phrase downbeats on long overlaps, preventing muddy double-kick / double-bass low end.
+		swapAnchor := drums
+		if plan.inBars >= 4 && len(downbeats) > 0 {
+			midTarget := min(deadline, plan.overlap/2)
+			bestDist := time.Hour
+			for _, db := range downbeats {
+				if db <= deadline {
+					if d := (db - midTarget).Abs(); d < bestDist {
+						bestDist = d
+						swapAnchor = db
+					}
+				}
+			}
+		}
 		drumWidth := time.Duration(float64(3*beat) * (1 - .65*drumMismatch))
+		drumDepth := min(.88, .30+.28*doubles[demucsDrums]+.34*drumMismatch)
 		drumRamp = chooseAutomixRamp(samples, beats, plan.overlap, deadline, beat, demucsDrums,
-			automixStemRamp{max(0, drums-drumWidth), drums, .20 + .22*doubles[demucsDrums] + .32*drumMismatch}, .34+.45*drumMismatch)
+			automixStemRamp{max(0, swapAnchor-drumWidth), swapAnchor, drumDepth}, .42+.45*drumMismatch)
 		drumCenter := (drumRamp.start + drumRamp.end) / 2
+		bassDepth := min(.92, .35+.57*doubles[demucsBass])
 		bassRamp = chooseAutomixRamp(samples, beats, plan.overlap, vocal, beat, demucsBass,
-			automixStemRamp{max(0, drumCenter-beat/2), min(plan.overlap, drumCenter+beat/2), .15 + .52*doubles[demucsBass]}, .88)
-		otherWidth := time.Duration(float64(min(plan.overlap, 6*beat)) * (1 - .65*harmony))
+			automixStemRamp{max(0, drumCenter-beat/2), min(plan.overlap, drumCenter+beat/2), bassDepth}, .96)
+		otherWidth := time.Duration(float64(min(plan.overlap, 8*beat)) * (1 - .65*harmony))
+		otherDepth := min(.82, .16+.62*harmony*doubles[demucsOther])
 		otherRamp = chooseAutomixRamp(samples, beats, plan.overlap, plan.overlap, beat, demucsOther,
-			automixStemRamp{(plan.overlap - otherWidth) / 2, (plan.overlap + otherWidth) / 2, .12 + .55*harmony*doubles[demucsOther]}, .25+.63*harmony)
+			automixStemRamp{(plan.overlap - otherWidth) / 2, (plan.overlap + otherWidth) / 2, otherDepth}, .28+.65*harmony)
 	}
 	planned.out[demucsVocals] = automixStemRamp{voiceOutEnd - duck, voiceOutEnd, voiceDepth}
 	planned.in[demucsVocals] = automixStemRamp{min(vocal-min(80*time.Millisecond, vocal/2), drumRamp.end), vocal, voiceDepth}

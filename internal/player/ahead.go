@@ -130,7 +130,7 @@ func (p *Player) scheduleAutomix(out *audio.Player) {
 		if canPrepare {
 			p.retryAhead(quality)
 		}
-		lookahead := 45 * time.Second
+		lookahead := 58 * time.Second
 		if s != nil && s.engine != nil {
 			if device := s.engine.device.Load(); device != nil && *device == DemucsCPU {
 				lookahead = 2 * time.Minute
@@ -196,7 +196,7 @@ func (p *Player) scheduleAutomix(out *audio.Player) {
 									overlap: pair.echoCut.overlap, pivot: pair.echoCut.overlap / 3, loop: echo, score: pair.echoCut.score}
 							}
 							switch {
-							case loopPlan.timed() && (!echoPlan.timed() || loopPlan.score >= echoPlan.score-0.15):
+							case loopPlan.timed() && (!echoPlan.timed() || loopPlan.score >= echoPlan.score+0.15):
 								plan = loopPlan
 							case echoPlan.timed():
 								plan = echoPlan

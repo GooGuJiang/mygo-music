@@ -142,6 +142,8 @@ func newDemucsStream(base stream, engine *demucsEngine, duration int64) *demucsS
 	engine.retain()
 	go s.analyzeRhythm(ctx, duration)
 	engine.retain()
+	go s.analyzeTrackMap(ctx, duration)
+	engine.retain()
 	go s.analyzeBPMCurve(ctx, duration)
 	go s.produce(ctx, duration)
 	return s

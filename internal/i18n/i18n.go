@@ -84,6 +84,17 @@ func TC(text, context string) string {
 	return text
 }
 
+// TCIn is TC translated into an explicit language code (Chinese/"zh" or English),
+// independent of the app's global UI language.
+func TCIn(lang, text, context string) string {
+	if lang == Chinese || lang == "zh" {
+		if zh, ok := zhCN[text+"|"+context]; ok {
+			return zh
+		}
+	}
+	return text
+}
+
 // Tf is T of a format, formatted. Its arguments must stay in the order the
 // English has them, or the translation numbers them, as %[2]d.
 func Tf(format string, args ...any) string {

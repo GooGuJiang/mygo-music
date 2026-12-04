@@ -8,7 +8,7 @@ import (
 const (
 	automixLoopMax        = 10 * time.Second // allow up to 4-bar musical groove loops
 	automixLoopTail       = 320 * time.Millisecond
-	automixLoopSeam       = 24 * time.Millisecond // equal-power micro-crossfade at loop wrap
+	automixLoopSeam       = 64 * time.Millisecond // smooth equal-power forward-continuation crossfade at wrap
 	automixLoopDecodeLead = 1500 * time.Millisecond
 )
 
@@ -30,10 +30,10 @@ func (c automixLoopCut) span() time.Duration { return c.end - c.start }
 // multi-bar loops) so the loop dissolves into the incoming track over c.overlap instead of snapping.
 func (c automixLoopCut) target() time.Duration {
 	if c.overlap > 0 {
-		// Begin fading in the incoming track one bar into the loop (or right at c.end for 4-bar loops).
-		lead := c.span()
+		// Start blending the incoming track softly without making the listener sit through a stiff solo repeat.
+		lead := min(c.span()/2, 1200*time.Millisecond)
 		if c.bars >= 2 {
-			lead = min(c.span()/2, 2500*time.Millisecond)
+			lead = min(c.beat, 900*time.Millisecond)
 		}
 		return c.end + lead
 	}
@@ -194,7 +194,7 @@ func planAutomixLoop(out, in *beatTimeline, end time.Duration) automixLoopCut {
 			before, _ := automixLoopFeatures(out, seam-outBeat, seam)
 			after, _ := automixLoopFeatures(out, start, start+outBeat)
 			drumJump := math.Abs(math.Log((before.power[demucsDrums] + .00015) / (after.power[demucsDrums] + .00015)))
-			if drumJump > 1.5 {
+			if drumJump > 1.05 {
 				continue
 			}
 			// 4-dimensional musical loop quality:
@@ -214,15 +214,15 @@ func planAutomixLoop(out, in *beatTimeline, end time.Duration) automixLoopCut {
 			barBonus := 0.0
 			if out.structure != nil || len(out.chords) > 0 {
 				if loop.bars == 2 {
-					barBonus = 0.14
+					barBonus = 0.26
 				} else if loop.bars == 4 {
-					barBonus = 0.10
+					barBonus = 0.20
 				}
 			}
-			// Choose a musical overlap duration (1.6s .. 3.6s) bounded by remaining track audio
+			// Choose a smooth musical dissolve duration (2.4s .. 4.2s) bounded by remaining track audio
 			// when structure/fade-out headroom allows, otherwise preserve tight tail compatibility.
-			if effectiveEnd < end || end-(seam+loop.span()) > 2500*time.Millisecond {
-				overlap := min(3600*time.Millisecond, max(1600*time.Millisecond, min(loop.span(), 4*inBeat)))
+			if effectiveEnd < end || out.structure != nil || len(out.chords) > 0 || end-(seam+loop.span()) > 3200*time.Millisecond {
+				overlap := min(4200*time.Millisecond, max(2400*time.Millisecond, min(loop.span()+2*inBeat, 6*inBeat)))
 				loop.overlap = overlap
 				if loop.target()+overlap > end {
 					loop.overlap = max(automixLoopTail, end-loop.target())
@@ -314,10 +314,15 @@ func (s automixStemSource) render(from, end time.Duration, c automixLoopCut, res
 	if c.end > c.start {
 		start, seam = frameAt(c.start), frameAt(c.end)
 		length = seam - start
-		edge = min(edge, max(1, length/8))
+		edge = min(edge, max(1, length/6))
 		first = min(begin, start)
-		// Only source samples up to seam are needed because wrapped playback stays strictly inside [start, seam).
-		limit = max(seam, min(finish, seam))
+		// Forward-continuation wrap reads [seam, seam+edge) smoothly into [start, start+edge)
+		// so the seam never jumps backward and replays the downbeat twice.
+		avail := min(s.first+len(s.split), len(s.dry)/2)
+		if seam+edge > avail {
+			edge = max(1, avail-seam)
+		}
+		limit = max(seam+edge, min(finish, seam))
 		if length <= edge || finish <= seam {
 			return nil
 		}
@@ -340,14 +345,6 @@ func (s automixStemSource) render(from, end time.Duration, c automixLoopCut, res
 		return s.dry[2*at+ch] - x[ch] - x[2+ch] - x[4+ch]
 	}
 
-	// Optional tiny linear loudness-tilt flattening across the loop so head & tail match seamlessly.
-	var tiltRatio float64 = 1.0
-	if length > 0 && s.timeline != nil && len(s.timeline.energy) > 0 {
-		if decay := segmentDecayDB(s.timeline, c.start, c.end); math.Abs(decay) > 0.35 && math.Abs(decay) <= 2.2 {
-			tiltRatio = math.Pow(10, decay/20)
-		}
-	}
-
 	var bass, backing stereoBiquad
 	if filter.at != 0 {
 		bass.lowpass(s.rate, 200)
@@ -366,23 +363,17 @@ func (s automixStemSource) render(from, end time.Duration, c automixLoopCut, res
 		}
 		source := i
 		wrapBlend := 0.0
-		wrapAlt := 0
-		levelComp := float32(1.0)
+		wrapAlt := -1
 		if length != 0 && i >= seam {
 			offset := (i - seam) % length
 			source = start + offset
-			// Smooth equal-power crossfade across the loop wrap boundary (last edge frames -> first edge frames).
+			// Forward-continuation equal-power S-curve crossfade: at offset=0 this reads seam+0
+			// (exact sample continuation of seam-1), gliding smoothly into start+offset over edge.
 			if offset < edge {
-				wrapBlend = float64(offset) / float64(edge)
-				wrapAlt = seam - edge + offset
+				t := float64(offset) / float64(edge)
+				wrapBlend = t * t * (3 - 2*t)
+				wrapAlt = seam + offset
 			}
-			if tiltRatio != 1.0 {
-				pos := float64(offset) / float64(length)
-				levelComp = float32(1.0 + (tiltRatio-1.0)*pos)
-			}
-		} else if length != 0 && i >= seam-edge && i < seam {
-			// Anticipate the first wrap cleanly right before seam.
-			wrapBlend = 0.0
 		}
 		for stem, gain := range gains {
 			if gain == 0 && !(stem == demucsBass && bassExtra > 0) {
@@ -390,13 +381,11 @@ func (s automixStemSource) render(from, end time.Duration, c automixLoopCut, res
 			}
 			for ch := range 2 {
 				sample := read(source, stem, ch)
-				if length != 0 && i >= seam && wrapAlt > 0 {
-					// Equal-power cos/sin crossfade avoids amplitude dip at the wrap seam.
+				if length != 0 && i >= seam && wrapAlt >= 0 {
 					prev := read(wrapAlt, stem, ch)
 					theta := 0.5 * math.Pi * wrapBlend
 					sample = float32(math.Cos(theta))*prev + float32(math.Sin(theta))*sample
 				}
-				sample *= levelComp
 				mixed := gain * sample
 				if filter.at != 0 {
 					switch stem {
@@ -435,25 +424,26 @@ func renderAutomixLoop(c automixLoopCut, t *beatTimeline, rate, first int, dry [
 				(1 - .72*nativeRamp(at, pivot-100*time.Millisecond, pivot)) * (1 - nativeRamp(at, pivot, endAt)),
 			}
 		}
-		drumEnd := pivot + min(overlap/2, 450*time.Millisecond)
-		bassEnd := pivot + min(overlap*2/3, 650*time.Millisecond)
+		drumEnd := pivot + min(overlap*2/3, 1200*time.Millisecond)
+		bassEnd := pivot + min(overlap*3/4, 1500*time.Millisecond)
 		return [demucsStemCount]float32{
 			1 - nativeRamp(at, begin, c.end-automixLoopSeam/2),
-			1 - nativeRamp(at, pivot-75*time.Millisecond, drumEnd),
-			1 - nativeRamp(at, pivot-240*time.Millisecond, bassEnd),
-			(1 - .55*nativeRamp(at, pivot-120*time.Millisecond, pivot+overlap/3)) * (1 - nativeRamp(at, pivot+overlap/4, endAt)),
+			1 - nativeRamp(at, pivot-120*time.Millisecond, drumEnd),
+			1 - nativeRamp(at, pivot-220*time.Millisecond, bassEnd),
+			(1 - .45*nativeRamp(at, pivot-150*time.Millisecond, pivot+overlap/2)) * (1 - nativeRamp(at, pivot+overlap/3, endAt)),
 		}
 	})
 	if audio == nil {
 		return nil
 	}
-	// Apply a subtle tempo-synced echo tail to the outgoing vocal stem right before c.end
-	// so the singer's last word dissolves cleanly into the instrumental loop instead of cutting dry.
+	// Apply a subtle, smoothly ramped tempo-synced echo tail to the outgoing vocal stem
+	// so the singer's last word dissolves organically into the instrumental loop with zero click.
 	if c.voice > 0 && overlap >= time.Second {
-		echo := newStereoEchoLine(rate, c.beat, 0.40, 2400)
+		echo := newStereoEchoLine(rate, c.beat, 0.36, 2000)
 		seamFrame := int(math.Round((c.end - begin).Seconds() * float64(rate)))
 		tailFrames := min(len(audio.frames)-seamFrame, int(1.4*float64(rate)))
 		sendStart := max(0, seamFrame-int(min(c.voice, 450*time.Millisecond).Seconds()*float64(rate)))
+		wetRamp := max(1, rate*50/1000)
 		for i := sendStart; i < min(len(audio.frames), seamFrame+tailFrames); i++ {
 			var inL, inR float32
 			if i < seamFrame {
@@ -461,10 +451,12 @@ func renderAutomixLoop(c automixLoopCut, t *beatTimeline, rate, first int, dry [
 				inR = audio.frames[i][2*demucsVocals+1]
 			}
 			wetL, wetR := echo.process(inL, inR)
-			if i >= seamFrame {
+			wetIn := float32(automixRampProgress(int64(i), int64(seamFrame-wetRamp), int64(seamFrame+wetRamp)))
+			if wetIn > 0 {
 				fade := float32(1 - automixRampProgress(int64(i-seamFrame), int64(tailFrames/2), int64(tailFrames)))
-				audio.frames[i][2*demucsVocals] += 0.45 * fade * wetL
-				audio.frames[i][2*demucsVocals+1] += 0.45 * fade * wetR
+				g := 0.36 * wetIn * fade
+				audio.frames[i][2*demucsVocals] += g * wetL
+				audio.frames[i][2*demucsVocals+1] += g * wetR
 			}
 		}
 	}

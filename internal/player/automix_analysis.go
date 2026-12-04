@@ -53,15 +53,15 @@ func analyzeAutomixPairWithCache(ctx context.Context, engine *demucsEngine, out,
 		}
 	}
 	outStart, outWindowEnd, inStart, inWindowEnd := selectAutomixWindows(outStruct, inStruct, end, max(inEnd, automixWindow))
-	outSpan := min(automixWindow, max(4*time.Second, outWindowEnd-outStart))
-	inSpan := min(automixWindow, max(4*time.Second, inWindowEnd-inStart))
+	outSpan := min(automixPairWindow, max(4*time.Second, outWindowEnd-outStart))
+	inSpan := min(automixPairWindow, max(4*time.Second, inWindowEnd-inStart))
 
-	// Step 2: Beat This rhythm tracking on the true musical exit & entry windows.
-	a, dryA, err := detectBeats(ctx, engine, out, outStart, outSpan)
+	// Step 2: Beat This rhythm tracking on the true musical exit & entry windows (stitched for >24s long phrases).
+	a, dryA, err := detectBeatsSpan(ctx, engine, out, outStart, outSpan)
 	if err != nil {
 		return
 	}
-	b, dryB, err := detectBeats(ctx, engine, in, inStart, inSpan)
+	b, dryB, err := detectBeatsSpan(ctx, engine, in, inStart, inSpan)
 	if err != nil {
 		return
 	}

@@ -49,8 +49,9 @@ func (f *fader) apply(now time.Time) {
 	level := f.level(now)
 	gain := f.gain * level
 	if f.handoff != nil && f.mix.preparedAudio(false) != nil {
-		// A prepared outgoing loop owns its fade, while the incoming deck still needs the handoff ramp.
-		f.handoff.SetVolume(f.gain)
+		// A prepared outgoing loop/echo owns its own fade; keep its original track gain
+		// so differing ReplayGain values between tracks never cause a sudden volume jump.
+		f.handoff.SetVolume(f.handoffGain)
 		if f.mix.preparedAudio(true) != nil {
 			f.out.SetVolume(f.gain)
 			return
@@ -76,8 +77,17 @@ func (f *fader) apply(now time.Time) {
 }
 
 func handoffGains(progress, outgoing, incoming float64) (float64, float64) {
-	// pyCrossfade's equal-power curve interpolates squared gains.
-	out, in := outgoing*math.Sqrt(1-progress), incoming*math.Sqrt(progress)
+	if progress <= 0 {
+		return outgoing, 0
+	}
+	if progress >= 1 {
+		return 0, incoming
+	}
+	// Smoothstep-shaped equal-power cosine/sine curve: zero slope at both ends
+	// (no abrupt entry/exit cliff) while preserving exact constant power at midpoint.
+	u := progress * progress * (3 - 2*progress)
+	theta := 0.5 * math.Pi * u
+	out, in := outgoing*math.Cos(theta), incoming*math.Sin(theta)
 	// Reserve headroom for peaks that align when the two tracks overlap.
 	if sum, ceiling := out+in, max(1, outgoing, incoming); sum > ceiling {
 		out, in = out*ceiling/sum, in*ceiling/sum

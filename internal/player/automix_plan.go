@@ -46,7 +46,13 @@ func matchBarsWithOptions(out, in *beatTimeline, end, position time.Duration, al
 				}
 				outEnd := out.events[from[i+a*count]].at
 				tail := effectiveEnd - outEnd
-				if tail < -1500*time.Millisecond || tail > 6*time.Second || outEnd > end {
+				minTail, maxTail := -1500*time.Millisecond, 6*time.Second
+				if count*max(a, b) >= 4 {
+					// Long DJ phrase blends (4–16 bars) can ride slightly into a gentle outro fade
+					// or exit cleanly on a major chorus->outro boundary.
+					minTail, maxTail = -3500*time.Millisecond, 8*time.Second
+				}
+				if tail < minTail || tail > maxTail || outEnd > end {
 					continue
 				}
 				outKey := out.keyBetween(target, outEnd)
@@ -96,7 +102,7 @@ func matchBarsWithOptions(out, in *beatTimeline, end, position time.Duration, al
 						}
 						if k > 0 {
 							jump := math.Abs(math.Log(bar.speed / plan.bars[k-1].lastSpeed()))
-							if jump > .07 {
+							if jump > .09 {
 								break
 							}
 							fit -= jump
@@ -130,7 +136,7 @@ func matchBarsWithOptions(out, in *beatTimeline, end, position time.Duration, al
 					if in.structure != nil {
 						phrase += .55*in.structure.boundaryScore(cue) + .75*in.structure.boundaryScore(inEnd)
 					}
-					score := .10*float64(count) + .45*float64(key) + phrase + rhythm/float64(count) - .055*(cue+tail.Abs()).Seconds()
+					score := automixPhraseLengthScore(count, max(a, b)) + .45*float64(key) + phrase + rhythm/float64(count) - .055*(cue+tail.Abs()).Seconds()
 					if pitchNudge != 0 {
 						score -= 0.12 // Slight preference for naturally matched keys over ±1 semitone nudge.
 					}
@@ -237,11 +243,29 @@ func fitAutomixBar(out, in *beatTimeline, old, new []beatEvent, outStride, inStr
 	return bar, fit, true
 }
 
+// automixPhraseLengthScore rewards longer beat-matched phrases with gentle bonuses for
+// standard 4/8/12/16-bar DJ phrasing without overriding strong incoming drops or vocal entries.
+func automixPhraseLengthScore(count, stride int) float64 {
+	bars := count * stride
+	base := 0.08 * float64(min(count, 16))
+	switch bars {
+	case 4:
+		return base + 0.08
+	case 8:
+		return base + 0.14
+	case 12:
+		return base + 0.16
+	case 16:
+		return base + 0.20
+	}
+	return base
+}
+
 func automixStemClash(out, in *beatTimeline, plan *automixPlan, key int) (cost float64, blendable bool) {
 	if len(out.stems) == 0 || len(in.stems) == 0 {
 		return 0, false
 	}
-	var tonalClash, coverage float64
+	var vocalInt, instCost, tonalClash, coverage float64
 	for at := automixFeatureStep / 2; at < plan.overlap; at += automixFeatureStep {
 		src, _ := plan.alignment(at)
 		progress := float64(at) / float64(plan.overlap)
@@ -255,12 +279,20 @@ func automixStemClash(out, in *beatTimeline, plan *automixPlan, key int) (cost f
 			vocal := min(a.vocal, b.vocal)
 			weight := 4 * progress * (1 - progress)
 			harmony := backingClash(a, b, key)
-			cost += (.48*vocal + .025*bass + .07*other*harmony) * weight
+			// Vocal overlap stays integrated over time so competing singers are strictly avoided,
+			// while instrumental bass/backing clash is averaged so long 8–16 bar DJ blends aren't
+			// unfairly penalized solely for being longer.
+			vocalInt += .48 * vocal * weight
+			instCost += (.05*bass + .16*other*harmony) * weight
 			tonalClash += max(bass, other, vocal) * harmony * weight
 			coverage += weight
 		}
 	}
 	// Clear evidence of a mostly percussive or locally compatible overlap can override the track keys.
 	blendable = coverage*automixFeatureStep.Seconds() >= .45*plan.overlap.Seconds() && tonalClash < .22*coverage
-	return cost * automixFeatureStep.Seconds(), blendable
+	meanInst := 0.0
+	if coverage > 0 {
+		meanInst = instCost / coverage
+	}
+	return vocalInt*automixFeatureStep.Seconds() + meanInst, blendable
 }

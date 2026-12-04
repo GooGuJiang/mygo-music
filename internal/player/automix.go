@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	automixBars          = 8 // pyCrossfade's default overlap
+	automixBars          = 16 // support up to 16-bar (64-beat) DJ phrase blends
 	automixMinSpeed      = .86
 	automixMaxSpeed      = 1.16
 	automixMaxTempoSlope = .055 // maximum logarithmic speed change per second during the approach
@@ -246,7 +246,7 @@ type automixEQ struct {
 	start, end int64
 	incoming   bool
 	stemMix    bool
-	steps      [20]int64
+	steps      [48]int64
 }
 
 type automixBands struct {
@@ -298,9 +298,11 @@ func (b *automixBands) apply(pcm []float32, frame int64, rate int, eq *automixEQ
 		if step != b.step {
 			b.step = step
 			t := float64(step) / float64(len(eq.steps)-1)
-			cut := .1 + .9*t
+			// Smooth cosine S-curve prevents abrupt EQ jumps across long 8–16 bar blends.
+			s := 0.5 - 0.5*math.Cos(math.Pi*t)
+			cut := .05 + .95*s
 			if eq.incoming {
-				cut = .9 * (1 - t)
+				cut = .95 * (1 - s)
 			}
 			const q = math.Sqrt2 / 2
 			b.filters[0].shelf(rate, 70, q, -low*cut, false)

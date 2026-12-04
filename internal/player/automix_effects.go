@@ -219,31 +219,33 @@ func renderAutomixEchoOut(c automixEchoCut, s automixStemSource) *automixLoopAud
 		}
 		return s.dry[2*at+ch] - x[ch] - x[2+ch] - x[4+ch]
 	}
-	echo := newStereoEchoLine(s.rate, c.beat, 0.56, 2600)
-	sendWindow := max(1, int(min(c.beat, 500*time.Millisecond).Seconds()*float64(s.rate)))
+	echo := newStereoEchoLine(s.rate, c.beat, 0.46, 2000)
+	sendWindow := max(1, int(min(c.beat, 460*time.Millisecond).Seconds()*float64(s.rate)))
 	sendStart := max(begin, pivotFrame-sendWindow)
 
 	for i := begin; i < finish; i++ {
 		at := beginAt + time.Duration(i-begin)*time.Second/time.Duration(s.rate)
-		// Dry stem envelopes: clean cut on drums/bass at pivot, gentle release on vocals/other.
+		// Dry stem envelopes: smooth musical release around pivot so drums/bass never snap abruptly.
 		dryGain := [demucsStemCount]float32{
-			1 - nativeRamp(at, c.pivot-60*time.Millisecond, c.pivot+90*time.Millisecond),
-			1 - nativeRamp(at, c.pivot-55*time.Millisecond, c.pivot+15*time.Millisecond),
-			1 - nativeRamp(at, c.pivot-120*time.Millisecond, c.pivot+20*time.Millisecond),
-			1 - nativeRamp(at, c.pivot-80*time.Millisecond, c.pivot+180*time.Millisecond),
+			1 - nativeRamp(at, c.pivot-120*time.Millisecond, c.pivot+140*time.Millisecond),
+			1 - nativeRamp(at, c.pivot-90*time.Millisecond, c.pivot+60*time.Millisecond),
+			1 - nativeRamp(at, c.pivot-180*time.Millisecond, c.pivot+80*time.Millisecond),
+			1 - nativeRamp(at, c.pivot-140*time.Millisecond, c.pivot+240*time.Millisecond),
 		}
-		// Feed the last beat of vocals + accompaniment into the echo line right up to pivot.
+		// Feed the last beat of vocals + accompaniment smoothly into the echo line up to pivot.
 		var sendL, sendR float32
-		if i >= sendStart && i < pivotFrame+s.rate/25 {
-			sendEnv := float32(automixRampProgress(int64(i), int64(sendStart), int64(sendStart+sendWindow/3))) *
-				(1 - float32(automixRampProgress(int64(i), int64(pivotFrame), int64(pivotFrame+s.rate/25))))
-			sendL = sendEnv * (0.75*read(i, demucsVocals, 0) + 0.85*read(i, demucsOther, 0))
-			sendR = sendEnv * (0.75*read(i, demucsVocals, 1) + 0.85*read(i, demucsOther, 1))
+		if i >= sendStart && i < pivotFrame+s.rate/20 {
+			sendEnv := float32(automixRampProgress(int64(i), int64(sendStart), int64(sendStart+sendWindow/2))) *
+				(1 - float32(automixRampProgress(int64(i), int64(pivotFrame-s.rate/40), int64(pivotFrame+s.rate/20))))
+			sendL = sendEnv * (0.65*read(i, demucsVocals, 0) + 0.72*read(i, demucsOther, 0))
+			sendR = sendEnv * (0.65*read(i, demucsVocals, 1) + 0.72*read(i, demucsOther, 1))
 		}
 		wetL, wetR := echo.process(sendL, sendR)
-		// Smoothly fade the echo wet return to zero at endAt.
-		wetFade := 1 - nativeRamp(at, c.pivot+c.overlap*3/5, endAt)
-		wetGain := float32(0.82) * wetFade
+		// Smoothly crossfade the wet echo in as dry stems recede (never a hard step-gate burst!),
+		// then dissolve organically to silence by endAt.
+		wetIn := nativeRamp(at, c.pivot-110*time.Millisecond, c.pivot+100*time.Millisecond)
+		wetOut := 1 - nativeRamp(at, c.pivot+c.overlap/2, endAt)
+		wetGain := float32(0.56) * wetIn * wetOut
 
 		dst := &a.frames[i-begin]
 		for stem := range demucsStemCount {
@@ -253,7 +255,7 @@ func renderAutomixEchoOut(c automixEchoCut, s automixStemSource) *automixLoopAud
 				dst[2*stem+1] = g * read(i, stem, 1)
 			}
 		}
-		if i >= pivotFrame-sendWindow/4 {
+		if wetGain > 0 {
 			dst[2*demucsOther] += wetGain * wetL
 			dst[2*demucsOther+1] += wetGain * wetR
 		}

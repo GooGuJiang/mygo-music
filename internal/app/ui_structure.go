@@ -7,8 +7,35 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"mygo-music/internal/i18n"
 	"mygo-music/internal/player"
 )
+
+// sectionDisplayLabel returns the localized section name based on settings
+// ("en": Intro/Verse/Pre/Chorus/Post/Bridge/Inst/Outro; "zh": Chinese equivalents from i18n).
+func (a *app) sectionDisplayLabel(kind int, fallback string) string {
+	eng := player.SectionLabel(kind)
+	if eng == "" {
+		eng = fallback
+	}
+	if eng == "" {
+		return ""
+	}
+	return i18n.TCIn(a.settings.SectionLabelLanguage, eng, "section")
+}
+
+// estimateSectionLabelWidth approximates the rendered pixel width of an ASCII or CJK section label.
+func estimateSectionLabelWidth(label string) float32 {
+	var w float32
+	for _, r := range label {
+		if r < 128 {
+			w += 5.6
+		} else {
+			w += 10.0
+		}
+	}
+	return w + 8
+}
 
 // sectionColor returns a distinct, readable color for each LinkSeg-9c functional section class.
 func sectionColor(kind int, accent ui.Color) ui.Color {
@@ -137,7 +164,7 @@ func (a *app) scrubberPreviewOverlay(c *ui.Context, s ui.Element, st *scrubState
 				label := "—"
 				col := a.pal.faint
 				if hasSec && sec.Label != "" {
-					label = sec.Label
+					label = a.sectionDisplayLabel(sec.Kind, sec.Label)
 					col = sectionColor(sec.Kind, a.pal.accent)
 				}
 				ui.Row(c).Width(52).Gap(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -210,7 +237,7 @@ func (a *app) liveSectionChordPill(c *ui.Context, at time.Duration, lightOnDark 
 			fg := chordMuted
 			bg := chordBg
 			if hasSec && sec.Label != "" {
-				label = sec.Label
+				label = a.sectionDisplayLabel(sec.Kind, sec.Label)
 				col := sectionColor(sec.Kind, a.pal.accent)
 				fg = col
 				bg = col.Alpha(0.16)
@@ -245,6 +272,7 @@ func (a *app) sectionBarLabels(c *ui.Context, key string, bar *ui.Handle, dur fl
 	// Estimate label width (~5.6px/char + 6px padding) and prioritize keeping the active section visible.
 	type placed struct {
 		sec    player.TrackSection
+		label  string
 		x, w   float32
 		active bool
 	}
@@ -253,13 +281,14 @@ func (a *app) sectionBarLabels(c *ui.Context, key string, bar *ui.Handle, dur fl
 		if sec.Kind == player.SectionSilence || sec.Label == "" {
 			continue
 		}
+		label := a.sectionDisplayLabel(sec.Kind, sec.Label)
 		x := width * float32(min(1, max(0, sec.Start.Seconds()/dur)))
-		w := float32(len(sec.Label))*5.6 + 8
+		w := estimateSectionLabelWidth(label)
 		if x+w > width {
 			x = max(0, width-w)
 		}
 		active := pos >= sec.Start && pos < sec.End
-		items = append(items, placed{sec: sec, x: x, w: w, active: active})
+		items = append(items, placed{sec: sec, label: label, x: x, w: w, active: active})
 	}
 	// Greedy non-overlapping placement; if an active section collides with the previous label, it replaces it.
 	var visible []placed
@@ -288,9 +317,9 @@ func (a *app) sectionBarLabels(c *ui.Context, key string, bar *ui.Handle, dur fl
 			}
 			btn := ui.ButtonBase(c.Key(fmt.Sprintf("%s-%d", key, i))).
 				Absolute().Left(float32(math.Round(float64(it.x)))).Top(0).Height(14).
-				FocusRing(false).Cursor(ui.CursorPointer).Label(it.sec.Label)
+				FocusRing(false).Cursor(ui.CursorPointer).Label(it.label)
 			btn.Children(func() {
-				ui.Text(c, it.sec.Label).FontSize(9.5).FontWeight(weight).TextColor(col).SingleLine()
+				ui.Text(c, it.label).FontSize(9.5).FontWeight(weight).TextColor(col).SingleLine()
 			})
 			if btn.Clicked() {
 				a.pl.Seek(it.sec.Start)

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mygo-music/internal/music"
+	"mygo-music/internal/player"
 )
 
 // Dragging the progress bar seeks once, where it is let go: not as the
@@ -116,5 +117,43 @@ func TestPlayerBarLiveBadgeDoesNotOverlapRepeat(t *testing.T) {
 		if pillRect.X+pillRect.W > tc.width+0.5 {
 			t.Fatalf("width %.0f: live pill (%+v) overflows middle column", tc.width, pillRect)
 		}
+	}
+}
+
+// Switching Section Labels between English and Chinese in General settings updates
+// sectionDisplayLabel for all 9-class section names immediately.
+func TestSectionLabelLanguageSwitch(t *testing.T) {
+	a := newTestApp()
+	a.settingsPage = "general"
+	if got := a.sectionDisplayLabel(player.SectionChorus, "Chorus"); got != "Chorus" {
+		t.Fatalf("default chorus label = %q, want Chorus", got)
+	}
+	view := ui.NewTester(a.settingsView, 780, 720)
+	view.Frame()
+	if err := view.Click(T("Chinese")); err != nil {
+		t.Fatalf("click Chinese: %v", err)
+	}
+	view.Frame()
+	if a.settings.SectionLabelLanguage != "zh" {
+		t.Fatalf("SectionLabelLanguage = %q, want zh", a.settings.SectionLabelLanguage)
+	}
+	if got := a.sectionDisplayLabel(player.SectionChorus, "Chorus"); got != "副歌" {
+		t.Fatalf("zh chorus label = %q, want 副歌", got)
+	}
+	if got := a.sectionDisplayLabel(player.SectionPreChorus, "Pre"); got != "预副歌" {
+		t.Fatalf("zh pre-chorus label = %q, want 预副歌", got)
+	}
+	if got := a.sectionDisplayLabel(player.SectionPostChorus, "Post"); got != "后副歌" {
+		t.Fatalf("zh post-chorus label = %q, want 后副歌", got)
+	}
+	if err := view.Click(T("English")); err != nil {
+		t.Fatalf("click English: %v", err)
+	}
+	view.Frame()
+	if a.settings.SectionLabelLanguage != "en" {
+		t.Fatalf("SectionLabelLanguage = %q, want en", a.settings.SectionLabelLanguage)
+	}
+	if got := a.sectionDisplayLabel(player.SectionChorus, "Chorus"); got != "Chorus" {
+		t.Fatalf("en chorus label = %q, want Chorus", got)
 	}
 }

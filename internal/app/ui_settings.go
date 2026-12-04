@@ -380,6 +380,20 @@ func (a *app) settingsSections(c *ui.Context, p palette) []settingsSection {
 				go retroBitmaps() // rendered before Now Playing shows them
 			}
 		})
+		row(T("Section Labels"), T("Display song section tags on the progress bar in English or Chinese (Chorus / Verse)"), func() {
+			i := 0
+			if s.SectionLabelLanguage == "zh" {
+				i = 1
+			}
+			if segmented(c.Key("section-label-lang"), &i, T("English"), T("Chinese")) {
+				if i == 1 {
+					s.SectionLabelLanguage = "zh"
+				} else {
+					s.SectionLabelLanguage = "en"
+				}
+				a.changed()
+			}
+		})
 		// Only on macOS: elsewhere the icon is always in the notification
 		// area.
 		if runtime.GOOS == "darwin" {

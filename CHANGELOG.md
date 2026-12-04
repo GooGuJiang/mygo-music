@@ -2,6 +2,25 @@
 
 All notable changes to MyGo Music are written down here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [0.1.36] - 2026-12-04
+
+### Added
+
+- Added a **Section Labels** setting under **Settings > General** to switch song section tags on the progress bar, live badges, and hover preview between **English** (`Intro`, `Verse`, `Pre`, `Chorus`, `Post`, `Bridge`, `Inst`, `Outro`) and **Chinese** (`前奏`, `主歌`, `预副歌`, `副歌`, `后副歌`, `桥段`, `间奏`, `尾奏`).
+- Added progressive streaming analysis for song sections and live chords: normal tracks (≤ 8 min) stream 24 s overlapping chunks with seek-ahead prioritization so live chords and sections appear in ~1 s instead of waiting for the full track, while very long tracks (> 8 min) use bounded playhead-guided rolling windows.
+
+### Changed
+
+- Unlocked **long-phrase DJ beatmatching up to 16 bars (64 beats)** via a stitched `36 s` pair analysis window, normalized instrumental stem clash scoring (preventing long instrumental blends from being penalized by duration while keeping strict vocal clash avoidance), and added DJ 4/8/12/16-bar phrase scoring.
+- Upgraded AutoMix stem mixing to Neural Mix-style three-stage choreography with decisive phrase-downbeat **Bass Swaps** (up to 92% depth), cleaner drum handoffs (up to 88%), stronger dual-vocal protection (up to 90%), and a smoother 48-step cosine S-curve EQ sweep.
+
+### Fixed
+
+- Fixed AutoMix loop wrap stuttering by replacing the backwards 24 ms seam overlap with a smooth 64 ms forward-continuation equal-power S-curve crossfade and removing the loudness-tilt wrap discontinuity.
+- Fixed sudden loudness bursts during Echo-Out transitions and vocal echo tails by replacing hard step-gates with smooth dry-to-wet crossfade envelopes, preserving the outgoing track's own gain during handoff (`f.handoffGain`), and upgrading `handoffGains` from an abrupt `sqrt(t)` cliff to a zero-slope smoothstep equal-power cosine/sine curve.
+
+[0.1.36]: https://github.com/GooGuJiang/mygo-music/compare/v0.1.35...v0.1.36
+
 ## [0.1.35] - 2026-12-04
 
 ### Fixed

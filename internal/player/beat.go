@@ -12,7 +12,10 @@ import (
 )
 
 const beatSpan = 10 * time.Second
-const automixWindow = 24 * time.Second // maximum beat request accepted by the worker
+const (
+	automixWindow     = 24 * time.Second // maximum single beat request accepted by the worker
+	automixPairWindow = 36 * time.Second // stitched window for long 8–16 bar DJ phrase matching
+)
 
 // MetronomeMaxVolume is four times the nominal click level.
 const MetronomeMaxVolume = 4
@@ -57,6 +60,61 @@ func (w *demucsWorker) detectBeats(rate int, stereo []float32) ([]int32, error) 
 	}
 	events := make([]int32, count)
 	return events, binary.Read(w.output, binary.LittleEndian, events)
+}
+
+// detectBeatsSpan runs Beat This over spans up to automixPairWindow by stitching two
+// overlapping <=24s worker requests when span exceeds automixWindow, keeping audio and
+// downbeats continuous for 8–16 bar long-phrase AutoMix transitions.
+func detectBeatsSpan(ctx context.Context, engine *demucsEngine, s stream, start, span time.Duration) (*beatTimeline, []float32, error) {
+	if span <= automixWindow {
+		return detectBeats(ctx, engine, s, start, span)
+	}
+	const chunk = 22 * time.Second
+	const overlap = 4 * time.Second
+	const step = chunk - overlap // 18s step -> 2 chunks cover up to 40s
+	firstEnd := start + chunk
+	g1, pcm1, err := detectBeats(ctx, engine, s, start, chunk)
+	if err != nil {
+		return nil, nil, err
+	}
+	rate := s.SampleRate()
+	if rate <= 0 || len(pcm1) == 0 {
+		return g1, pcm1, nil
+	}
+	actual1 := time.Duration(len(pcm1)/2) * time.Second / time.Duration(rate)
+	if actual1 < chunk-500*time.Millisecond || start+step >= start+span {
+		return g1, pcm1, nil
+	}
+	start2 := start + step
+	span2 := min(chunk, start+span-start2)
+	if span2 < 3*time.Second {
+		return g1, pcm1, nil
+	}
+	g2, pcm2, err := detectBeats(ctx, engine, s, start2, span2)
+	if err != nil || len(pcm2) == 0 {
+		return g1, pcm1, nil
+	}
+	// Stitch PCM cleanly at start2 (g1 covers [start, start2), g2 covers [start2, end)).
+	keepFrames := min(len(pcm1)/2, int(step.Seconds()*float64(rate)))
+	mergedPCM := make([]float32, 0, 2*keepFrames+len(pcm2))
+	mergedPCM = append(mergedPCM, pcm1[:2*keepFrames]...)
+	mergedPCM = append(mergedPCM, pcm2...)
+
+	// Stitch beats cleanly at the midpoint of the overlap [start2, firstEnd) so edge artifacts are discarded.
+	cut := start2 + (firstEnd-start2)/2
+	events := make([]beatEvent, 0, len(g1.events)+len(g2.events))
+	for _, ev := range g1.events {
+		if ev.at < cut {
+			events = append(events, ev)
+		}
+	}
+	for _, ev := range g2.events {
+		if ev.at >= cut && (len(events) == 0 || ev.at-events[len(events)-1].at >= 180*time.Millisecond) {
+			events = append(events, ev)
+		}
+	}
+	end := start + time.Duration(len(mergedPCM)/2)*time.Second/time.Duration(rate)
+	return &beatTimeline{start: start, end: end, events: events}, mergedPCM, nil
 }
 
 func detectBeats(ctx context.Context, engine *demucsEngine, s stream, start, span time.Duration) (*beatTimeline, []float32, error) {
@@ -248,7 +306,19 @@ func (s *demucsStream) analyzeBPMCurve(ctx context.Context, duration int64) {
 		length = time.Duration(frames) * time.Second / rate
 	}
 	const window = 18 * time.Second
-	const step = 14 * time.Second
+	step := 14 * time.Second
+	if length > 6*time.Minute {
+		// Bound Beat This work on very long tracks (e.g. live sets or DJ mixes) to ~24 evenly spaced windows.
+		step = max(step, length/24)
+	}
+	// Yield briefly so live rhythm and the initial streaming chord/section chunk run first.
+	select {
+	case <-ctx.Done():
+		return
+	case <-s.engine.done:
+		return
+	case <-time.After(400 * time.Millisecond):
+	}
 	var events []beatEvent
 	for start := time.Duration(0); start < length; start += step {
 		if ctx.Err() != nil {
@@ -277,57 +347,6 @@ func (s *demucsStream) analyzeBPMCurve(ctx context.Context, duration int64) {
 			s.fullBeats.Store(&copied)
 			s.engine.changed()
 		}
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	// Follow up with full-track LinkSeg-9c structure + ChordNet chord analysis in one shared mono decode.
-	s.analyzeFullTrackMap(ctx, decoder, length, events)
-}
-
-func (s *demucsStream) analyzeFullTrackMap(ctx context.Context, decoder stream, length time.Duration, beats []beatEvent) {
-	if length < 4*time.Second || (!s.engine.structure.Load() && !s.engine.chord.Load()) {
-		return
-	}
-	mono, energy, err := decodeMono22k(ctx, decoder, 0, length)
-	if err != nil || len(mono) < 22050*4 || ctx.Err() != nil {
-		return
-	}
-	var sections []TrackSection
-	var st *structureAnalysis
-	if s.engine.structure.Load() {
-		var beatSec []float32
-		if len(beats) >= 4 {
-			beatSec = make([]float32, 0, len(beats))
-			for _, b := range beats {
-				if b.at >= 0 && b.at <= length {
-					beatSec = append(beatSec, float32(b.at.Seconds()))
-				}
-			}
-		} else {
-			for t := 0.0; t < length.Seconds(); t += 0.5 {
-				beatSec = append(beatSec, float32(t))
-			}
-		}
-		res := s.engine.request(demucsJob{ctx: ctx, rate: 22050, mono: mono, beatTimes: beatSec, structure: true})
-		if res.err == nil && res.structureRes != nil {
-			st = res.structureRes
-			st.duration = length
-			st.fadeOutStart, st.silenceStart = detectFadeOut(length, energy, 0, st)
-			st.introEnd = detectIntroEntry(length, energy, 0, st)
-			sections = buildTrackSections(st.segments)
-			s.trackMap.Store(&trackAnalysisMap{sections: sections, structure: st})
-			s.engine.changed()
-		}
-	}
-	if ctx.Err() != nil || !s.engine.chord.Load() {
-		return
-	}
-	res := s.engine.request(demucsJob{ctx: ctx, rate: 22050, mono: mono, chord: true})
-	if res.err == nil && len(res.chordRes) > 0 {
-		chords := mergeChordFrames(res.chordRes, length)
-		s.trackMap.Store(&trackAnalysisMap{sections: sections, chords: chords, structure: st})
-		s.engine.changed()
 	}
 }
 

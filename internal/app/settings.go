@@ -63,6 +63,9 @@ type settings struct {
 	// PlayerStyle is how Now Playing shows the song playing
 	// (playerStyles): empty for its cover, or a retro player's id.
 	PlayerStyle string `json:"playerStyle,omitempty"`
+	// SectionLabelLanguage sets the display language for song section labels
+	// ("en" for English like Intro/Chorus, "zh" for Chinese like 前奏/副歌).
+	SectionLabelLanguage string `json:"sectionLabelLanguage,omitempty"`
 	// StageSparks throws sparks off each word on the stage as it is sung,
 	// whatever its style.
 	StageSparks bool `json:"stageSparks,omitempty"`
